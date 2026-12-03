@@ -1,0 +1,94 @@
+"""Preprocess Amazon Reviews (2023 or 2018 keys) -> data/proc/{interactions,items}.csv
+Raw files (put in paths.raw): <category>.jsonl and meta_<category>.jsonl (.gz ok).
+2023 data: HF dataset McAuley-Lab/Amazon-Reviews-2023 (review_categories/, meta_categories/).
+Run: python -m src.data.preprocess [--debug]
+"""
+import argparse, gzip, json, os
+import pandas as pd, yaml
+
+
+def _open(p):
+    if os.path.exists(p):
+        return open(p, encoding="utf-8")
+    return gzip.open(p + ".gz", "rt", encoding="utf-8")
+
+
+def _first(d, *ks):
+    for k in ks:
+        if d.get(k) not in (None, "", []):
+            return d[k]
+    return None
+
+
+def read_reviews(path, max_lines=None):
+    rows = []
+    with _open(path) as f:
+        for n, l in enumerate(f):
+            if max_lines and n >= max_lines:
+                break
+            d = json.loads(l)
+            rows.append((_first(d, "user_id", "reviewerID"), _first(d, "parent_asin", "asin"),
+                         _first(d, "timestamp", "unixReviewTime")))
+    return pd.DataFrame(rows, columns=["u", "i", "ts"]).dropna().drop_duplicates(["u", "i"])
+
+
+def kcore(df, k):
+    while True:
+        n = len(df)
+        df = df[df.groupby("u").u.transform("size") >= k]
+        df = df[df.groupby("i").i.transform("size") >= k]
+        if len(df) == n:
+            return df
+
+
+def item_text(d):
+    t = _first(d, "title") or ""
+    c = _first(d, "categories", "category") or []
+    if isinstance(c, list):
+        if c and isinstance(c[0], list):
+            c = c[0]
+        c = " > ".join(map(str, c))
+    b = _first(d, "store", "brand") or ""
+    return " | ".join(x for x in (str(t), str(c), str(b)) if x)
+
+
+def read_meta(path, keep):
+    out = {}
+    with _open(path) as f:
+        for l in f:
+            d = json.loads(l)
+            a = _first(d, "parent_asin", "asin")
+            if a in keep:
+                out[a] = item_text(d)
+    return out
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--config", default="configs/default.yaml")
+    ap.add_argument("--debug", action="store_true")
+    a = ap.parse_args()
+    cfg = yaml.safe_load(open(a.config))
+    P, D = cfg["paths"], cfg["data"]
+    max_lines, max_users = (200000, 2000) if a.debug else (None, D["max_users"])
+    cat = D["category"]
+    df = kcore(read_reviews(os.path.join(P["raw"], f"{cat}.jsonl"), max_lines), D["kcore"])
+    if max_users and df.u.nunique() > max_users:
+        keep = df.u.drop_duplicates().sample(max_users, random_state=cfg["seed"])
+        df = kcore(df[df.u.isin(keep)], D["kcore"])
+    df["u"] = df.u.factorize()[0] + 1  # 0 reserved for padding
+    codes, asins = df.i.factorize()
+    df["i"] = codes + 1
+    df = df.sort_values(["u", "ts"])
+    meta = read_meta(os.path.join(P["raw"], f"meta_{cat}.jsonl"), set(asins))
+    items = pd.DataFrame({"i": range(1, len(asins) + 1), "asin": asins})
+    items["text"] = items.asin.map(meta).fillna("unknown item")
+    os.makedirs(P["proc"], exist_ok=True)
+    df.to_csv(os.path.join(P["proc"], "interactions.csv"), index=False)
+    items.to_csv(os.path.join(P["proc"], "items.csv"), index=False)
+    print(f"users={df.u.nunique()} items={len(items)} inter={len(df)} "
+          f"no_meta={int((items.text == 'unknown item').sum())}")
+
+
+if __name__ == "__main__":
+    main()
