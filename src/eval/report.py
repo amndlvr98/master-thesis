@@ -5,6 +5,7 @@ python -m src.eval.report --compare A B         -> per-seed, per-segment tests o
 import argparse, glob, json, os
 import numpy as np, pandas as pd, yaml
 from scipy.stats import mannwhitneyu, wilcoxon
+from src.config import add_args, from_args
 from src.data.segments import SEGS
 
 
@@ -67,9 +68,9 @@ def compare(rd, a, b, k):
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
-    ap.add_argument("--config", default="configs/default.yaml")
+    add_args(ap)
     ap.add_argument("--compare", nargs=2, metavar=("A", "B"))
     a = ap.parse_args()
-    cfg = yaml.safe_load(open(a.config))
+    cfg = from_args(a)
     rd, k = cfg["paths"]["results"], cfg["eval"]["k"]
     compare(rd, *a.compare, k) if a.compare else summary(rd, k)

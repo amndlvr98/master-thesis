@@ -13,6 +13,8 @@ Project: AFHE-Rec (master thesis). Read `docs/PROJECT.md` first, then `docs/PROG
 8. Update `docs/PROGRESS.md` (tick the patch) in each patch.
 9. Never claim results; the user supplies numbers.
 
+9. Hardware and data-size options live ONLY in `configs/default.yaml` (`hw`, `data`) + `configs/profiles.yaml`; every script loads config via `src.config.load_cfg/from_args` (profile via `--profile` or env AFHE_PROFILE). See `docs/HARDWARE.md`.
+
 ## Conventions
 - Python 3.10+, package root `src/`, entry points `python -m src.train.run --config configs/X.yaml`.
 - Segments: head, mid, tail, few, cold (defined once in `src/data/segments.py`).

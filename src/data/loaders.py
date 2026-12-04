@@ -75,15 +75,16 @@ class EvalSet(Dataset):
 
 
 def get_loaders(cfg):
-    sp, tr = load_split(cfg), None
+    sp, eb = load_split(cfg), cfg.get("hw", {}).get("eval_batch_size", 512)
     tr = TrainSet(sp, cfg)
     dl = lambda ds, **k: DataLoader(ds, **k)
     return (sp, dl(tr, batch_size=cfg["train"]["batch_size"], shuffle=True, collate_fn=tr.collate),
-            dl(EvalSet(sp, "val", cfg), batch_size=512), dl(EvalSet(sp, "test", cfg), batch_size=512))
+            dl(EvalSet(sp, "val", cfg), batch_size=eb), dl(EvalSet(sp, "test", cfg), batch_size=eb))
 
 
 if __name__ == "__main__":
-    cfg = yaml.safe_load(open("configs/default.yaml"))
+    from src.config import load_cfg
+    cfg = load_cfg()
     sp, tr, va, te = get_loaders(cfg)
     for name, dl in (("train", tr), ("val", va), ("test", te)):
         b = next(iter(dl))

@@ -6,6 +6,7 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np, pandas as pd, torch, yaml
+from src.config import add_args, from_args, setup_hw
 from src.data.loaders import get_loaders
 from src.data.segments import SEGS
 from src.models import build
@@ -14,23 +15,17 @@ from src.train.run import ckpt_dir
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--config", default="configs/default.yaml")
+    add_args(ap)
     ap.add_argument("--variant", default="afhe_LMG_adaptive")
     ap.add_argument("--seed", type=int)
     ap.add_argument("--tag", default="")
     a = ap.parse_args()
-    cfg = yaml.safe_load(open(a.config))
-    v = yaml.safe_load(open("configs/ablations.yaml"))[a.variant]
-    for key, val in v.get("set", {}).items():
-        *ps, last = key.split(".")
-        d = cfg
-        for p in ps:
-            d = d[p]
-        d[last] = val
+    cfg = from_args(a)
+    v = {"model": cfg["_model"]}
     assert cfg["model"]["fusion"] == "adaptive", "gate analysis needs an adaptive variant"
     cfg["seed"] = a.seed or cfg["eval"]["seeds"][0]
     run = f"{a.variant}{a.tag}_s{cfg['seed']}"
-    dev = "cuda" if torch.cuda.is_available() else "cpu"
+    dev = setup_hw(cfg)
     sp, _, _, te = get_loaders(cfg)
     model = build(v["model"], cfg, sp).to(dev)
     model.load_state_dict(torch.load(os.path.join(ckpt_dir(cfg, run), "best.pt"), map_location=dev))

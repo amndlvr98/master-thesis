@@ -4,15 +4,16 @@ cold_item_frac of items are removed from ALL training/history data (true cold-st
 Run: python -m src.data.split
 """
 import argparse, os, pickle
+from src.config import add_args, from_args
 import numpy as np, pandas as pd, yaml
 from .segments import SEGS, assign
 
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--config", default="configs/default.yaml")
+    add_args(ap)
     a = ap.parse_args()
-    cfg = yaml.safe_load(open(a.config))
+    cfg = from_args(a)
     P, D, S = cfg["paths"], cfg["data"], cfg["segments"]
     df = pd.read_csv(os.path.join(P["proc"], "interactions.csv"))
     n_users, n_items = int(df.u.max()), int(df.i.max())

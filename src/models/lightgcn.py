@@ -29,12 +29,13 @@ class LightGCN(nn.Module):
         return super().train(mode)
 
     def propagate(self):
-        x = self.emb.weight
-        outs = [x]
-        for _ in range(self.L):
-            x = torch.sparse.mm(self.adj, x)
-            outs.append(x)
-        out = torch.stack(outs).mean(0)
+        with torch.autocast(device_type=self.emb.weight.device.type, enabled=False):  # sparse mm in fp32
+            x = self.emb.weight
+            outs = [x]
+            for _ in range(self.L):
+                x = torch.sparse.mm(self.adj, x)
+                outs.append(x)
+            out = torch.stack(outs).mean(0)
         return out[:self.nu], out[self.nu:] * self.warm[:, None]
 
     def embeddings(self):

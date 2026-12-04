@@ -2,16 +2,17 @@
 Run: python -m src.data.embed [--bs 128]
 """
 import argparse, os
+from src.config import add_args, from_args
 import numpy as np, pandas as pd, torch, yaml
 from sentence_transformers import SentenceTransformer
 
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--config", default="configs/default.yaml")
+    add_args(ap)
     ap.add_argument("--bs", type=int, default=128)
     a = ap.parse_args()
-    cfg = yaml.safe_load(open(a.config))
+    cfg = from_args(a)
     P, M = cfg["paths"], cfg["plm"]
     items = pd.read_csv(os.path.join(P["proc"], "items.csv")).sort_values("i")
     dev = "cuda" if torch.cuda.is_available() else "cpu"

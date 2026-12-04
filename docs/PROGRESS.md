@@ -13,8 +13,9 @@
 - [x] 0012 ablation-configs
 - [x] 0013 run-experiments-stats
 - [x] 0014 gate-analysis-plots
-- [ ] 0015 efficiency-report
-- [ ] 0016 thesis-skeleton
-- [ ] 0017 optional-books-transfer
+- [x] 0015 hardware-profiles
+- [ ] 0016 efficiency-report
+- [ ] 0017 thesis-skeleton
+- [ ] 0018 optional-books-transfer
 
 ## Notes / results (user fills)

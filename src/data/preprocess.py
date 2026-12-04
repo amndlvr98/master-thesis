@@ -3,7 +3,8 @@ Raw files (put in paths.raw): <category>.jsonl and meta_<category>.jsonl (.gz ok
 2023 data: HF dataset McAuley-Lab/Amazon-Reviews-2023 (review_categories/, meta_categories/).
 Run: python -m src.data.preprocess [--debug]
 """
-import argparse, gzip, json, os
+import argparse, gzip, json, os, zlib
+from src.config import add_args, from_args
 import pandas as pd, yaml
 
 
@@ -29,15 +30,30 @@ def _first(d, *ks):
     return None
 
 
-def read_reviews(path, max_lines=None):
+def _quick_user(l):  # cheap user-id peek so skipped users are not JSON-parsed
+    for key in ('"user_id": "', '"reviewerID": "'):
+        i = l.find(key)
+        if i >= 0:
+            j = i + len(key)
+            return l[j:l.find('"', j)]
+    return None
+
+
+def read_reviews(path, max_lines=None, pct=100):
     rows = []
     with _open(path) as f:
         for n, l in enumerate(f):
             if max_lines and n >= max_lines:
                 break
+            if pct < 100:
+                qu = _quick_user(l)
+                if qu is not None and zlib.crc32(qu.encode()) % 100 >= pct:
+                    continue
             d = json.loads(l)
-            rows.append((_first(d, "user_id", "reviewerID"), _first(d, "parent_asin", "asin"),
-                         _first(d, "timestamp", "unixReviewTime")))
+            u = _first(d, "user_id", "reviewerID")
+            if pct < 100 and zlib.crc32(str(u).encode()) % 100 >= pct:
+                continue
+            rows.append((u, _first(d, "parent_asin", "asin"), _first(d, "timestamp", "unixReviewTime")))
     return pd.DataFrame(rows, columns=["u", "i", "ts"]).dropna().drop_duplicates(["u", "i"])
 
 
@@ -74,14 +90,14 @@ def read_meta(path, keep):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--config", default="configs/default.yaml")
+    add_args(ap)
     ap.add_argument("--debug", action="store_true")
     a = ap.parse_args()
-    cfg = yaml.safe_load(open(a.config))
+    cfg = from_args(a)
     P, D = cfg["paths"], cfg["data"]
-    max_lines, max_users = (200000, 2000) if a.debug else (None, D["max_users"])
+    max_lines, max_users, pct = (200000, 2000, 100) if a.debug else (D.get("max_lines"), D.get("max_users"), D.get("user_sample_pct", 100))
     cat = D["category"]
-    df = kcore(read_reviews(_find(P["raw"], cat, False), max_lines), D["kcore"])
+    df = kcore(read_reviews(_find(P["raw"], cat, False), max_lines, pct), D["kcore"])
     if max_users and df.u.nunique() > max_users:
         keep = df.u.drop_duplicates().sample(max_users, random_state=cfg["seed"])
         df = kcore(df[df.u.isin(keep)], D["kcore"])

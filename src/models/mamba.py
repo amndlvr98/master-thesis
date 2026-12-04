@@ -1,6 +1,7 @@
 """Pure-PyTorch Mamba (selective SSM, sequential scan; no CUDA kernels needed) + ID-only baseline.
 Left-padded inputs are inert: zero embedding -> zero x -> state stays 0 (no biases on that path)."""
 import math, torch, torch.nn as nn, torch.nn.functional as F
+from torch.utils.checkpoint import checkpoint
 
 
 class MambaMixer(nn.Module):
@@ -18,7 +19,11 @@ class MambaMixer(nn.Module):
         with torch.no_grad():
             self.dt_proj.bias.copy_(dt + torch.log(-torch.expm1(-dt)))
 
-    def forward(self, x):  # [B, L, d] -> [B, L, d]
+    def forward(self, x):  # always fp32: the scan is precision-sensitive under AMP
+        with torch.autocast(device_type=x.device.type, enabled=False):
+            return self._fwd(x.float())
+
+    def _fwd(self, x):  # [B, L, d] -> [B, L, d]
         B, L, _ = x.shape
         x, z = self.in_proj(x).chunk(2, -1)
         x = F.silu(self.conv(x.transpose(1, 2))[..., :L].transpose(1, 2))  # causal depthwise conv
@@ -52,10 +57,11 @@ class MambaEncoder(nn.Module):
         self.blocks = nn.ModuleList(Block(d, m["dropout"], d_state=m["d_state"], d_conv=m["d_conv"],
                                           expand=m["expand"]) for _ in range(m["mamba_layers"]))
         self.norm = nn.LayerNorm(d)
+        self.ckpt = cfg.get("hw", {}).get("grad_ckpt", False)  # recompute activations to save GPU memory
 
     def forward(self, x):
         for b in self.blocks:
-            x = b(x)
+            x = checkpoint(b, x, use_reentrant=False) if (self.ckpt and self.training and torch.is_grad_enabled()) else b(x)
         return self.norm(x)[:, -1]
 
 

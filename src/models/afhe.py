@@ -48,7 +48,7 @@ class AFHE(nn.Module):
                                   nn.Dropout(m["dropout"]), nn.Linear(2 * df, 1))
 
     def n(self, t):  # unit-normalize (x sqrt(d_f) for O(1) element scale); zero vectors stay zero
-        return F.normalize(t, dim=-1) * self.scale
+        return F.normalize(t.float(), dim=-1) * self.scale
 
     def fuse(self, b):
         hist, cand, u = b["hist"], b["cand"], b["u"]
@@ -70,7 +70,7 @@ class AFHE(nn.Module):
             logits = self.gate(torch.cat([zL, zM, zG, c], -1))
         else:
             logits = self.glog.expand(*cand.shape, 3)
-        g = logits.masked_fill(self.off, -1e9).softmax(-1)
+        g = logits.float().masked_fill(self.off, -1e9).softmax(-1)
         zF = g[..., 0:1] * zL + g[..., 1:2] * zM + g[..., 2:3] * zG
         h = torch.cat([zF, zM * zL], -1) if self.pair_term else zF
         return self.head(h).squeeze(-1), g

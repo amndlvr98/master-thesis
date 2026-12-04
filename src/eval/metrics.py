@@ -55,9 +55,9 @@ def fmt(res, k=10):
 
 
 if __name__ == "__main__":
-    import yaml
+    from src.config import load_cfg
     from src.data.loaders import get_loaders
-    cfg = yaml.safe_load(open("configs/default.yaml"))
+    cfg = load_cfg()
     sp, _, _, te = get_loaders(cfg)
     cnt = torch.tensor(sp["counts"])
     print("popularity baseline:", fmt(evaluate(lambda b: cnt[b["cand"]].float(), te, sp, cfg["eval"]["k"])))

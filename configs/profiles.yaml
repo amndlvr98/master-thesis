@@ -1,0 +1,69 @@
+# Hardware / data-size profiles. Use: --profile NAME[+NAME2]  or  export AFHE_PROFILE=NAME   (same profile for ALL steps)
+# Precedence: default.yaml < profile < variant < --set.  Each profile has its own data/results/checkpoint folders.
+# Data size knobs: data.user_sample_pct (% of users read from raw file, hash-based, low RAM), data.max_users (cap after 5-core),
+#   data.max_seq_len, train.n_neg, train.epochs.   Hardware knobs: hw.device, hw.threads, hw.gpu_mem_fraction, hw.amp,
+#   hw.accum_steps (effective batch = train.batch_size x accum), hw.grad_ckpt (Mamba activation checkpointing), hw.eval_batch_size.
+
+quick:      # tiny pipeline check on any hardware
+  data.user_sample_pct: 1
+  data.max_users: 2000
+  train.epochs: 3
+  paths.proc: data/proc_quick
+  paths.results: results/quick
+  paths.ckpt: checkpoints/quick
+
+cpu:        # PC without GPU (i7-5820K, 32GB RAM): small data, few epochs
+  hw.device: cpu
+  hw.threads: 0
+  hw.eval_batch_size: 256
+  data.user_sample_pct: 2
+  data.max_users: 3000
+  data.max_seq_len: 30
+  train.batch_size: 128
+  train.n_neg: 50
+  train.epochs: 15
+  train.patience: 3
+  paths.proc: data/proc_cpu
+  paths.results: results/cpu
+  paths.ckpt: checkpoints/cpu
+
+gtx950:     # GTX 950 (~1.5GB usable): small batches + accumulation + activation checkpointing, no AMP (Maxwell)
+  hw.device: cuda
+  hw.gpu_mem_fraction: 0.75
+  hw.amp: false
+  hw.accum_steps: 4
+  hw.grad_ckpt: true
+  hw.eval_batch_size: 64
+  data.user_sample_pct: 3
+  data.max_users: 10000
+  data.max_seq_len: 30
+  train.batch_size: 32
+  train.n_neg: 50
+  train.epochs: 15
+  train.patience: 3
+  paths.proc: data/proc_gtx950
+  paths.results: results/gtx950
+  paths.ckpt: checkpoints/gtx950
+
+colab:      # Colab free T4 (~15GB): fp16 AMP, full batch; outputs on Google Drive (mapped to ./drive_afhe locally)
+  hw.device: cuda
+  hw.amp: true
+  hw.accum_steps: 1
+  hw.grad_ckpt: false
+  hw.eval_batch_size: 512
+  data.user_sample_pct: 5
+  data.max_users: 20000
+  data.max_seq_len: 50
+  train.batch_size: 256
+  train.n_neg: 100
+  train.epochs: 20
+  train.patience: 3
+  paths.proc: /content/drive/MyDrive/afhe/proc
+  paths.results: /content/drive/MyDrive/afhe/results
+  paths.ckpt: /content/drive/MyDrive/afhe/ckpt
+
+full:       # modifier, e.g. colab+full: all users, longer training
+  data.user_sample_pct: 100
+  data.max_users: null
+  train.epochs: 30
+  train.patience: 5
