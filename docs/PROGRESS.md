@@ -14,8 +14,9 @@
 - [x] 0013 run-experiments-stats
 - [x] 0014 gate-analysis-plots
 - [x] 0015 hardware-profiles
-- [ ] 0016 efficiency-report
-- [ ] 0017 thesis-skeleton
-- [ ] 0018 optional-books-transfer
+- [x] 0016 progress-logging
+- [ ] 0017 efficiency-report
+- [ ] 0018 thesis-skeleton
+- [ ] 0019 optional-books-transfer
 
 ## Notes / results (user fills)

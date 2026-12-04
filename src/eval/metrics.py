@@ -3,6 +3,7 @@ Per segment (head/mid/tail/few/cold of the TARGET item) + ARP/Coverage/segment s
 Sanity check (popularity baseline): python -m src.eval.metrics
 """
 import numpy as np, torch
+from tqdm import tqdm
 from src.data.segments import SEGS
 
 
@@ -39,10 +40,10 @@ class Evaluator:
 
 
 @torch.no_grad()
-def evaluate(score_fn, loader, sp, k=10, device="cpu", raw=False):
+def evaluate(score_fn, loader, sp, k=10, device="cpu", raw=False, desc=None):
     """score_fn(batch)->[B, 1+n_neg] scores; caller sets model.eval()."""
     ev = Evaluator(sp["counts"], sp["seg"], sp["n_items"], k)
-    for b in loader:
+    for b in (tqdm(loader, desc=desc, leave=False) if desc else loader):
         b = {a: v.to(device) for a, v in b.items()}
         ev.update(score_fn(b), b["cand"], b["seg"])
     return (ev.result(), ev.raw()) if raw else ev.result()

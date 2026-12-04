@@ -32,3 +32,14 @@ python -m src.eval.report
    `python -m src.train.sweep --profile colab --seeds 1` (results + checkpoints land on Drive; rerun the same command after a disconnect).
 4. Gate analysis / report: `python -m src.eval.gate_analysis --profile colab --seed 1`, `python -m src.eval.report --profile colab`.
 Tip: raw-file user sampling is hash-based (low RAM). If too few users survive 5-core, raise `data.user_sample_pct`.
+
+## Progress & logs
+Every script shows tqdm progress bars (raw-file read with ETA, split, eval candidates, training batches with live loss, validation/test) and
+timed `[start]/[done]/[FAILED]` steps. Everything is also appended to `<paths.results>/logs/<name>.log`
+(e.g. `results/gtx950/logs/preprocess.log`, `split.log`, `embed.log`, `mamba_s1.log`, `sweep.log`), each line with wall time and elapsed `[h:mm:ss]`.
+Resumed runs keep appending to the same log.
+
+## GPU not detected?
+`python -c "import torch;print(torch.__version__, torch.cuda.is_available(), torch.cuda.get_arch_list())"`.
+If `cuda.is_available()` is False you have a CPU-only PyTorch build; install a CUDA build (https://pytorch.org/get-started/locally/). The GTX 950 is Maxwell (sm_52):
+if `sm_52` is not in the arch list of the build, that GPU cannot be used by it -> use the `cpu` profile locally and Colab for heavy runs.

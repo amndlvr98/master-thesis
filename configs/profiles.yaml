@@ -34,7 +34,7 @@ gtx950:     # GTX 950 (~1.5GB usable): small batches + accumulation + activation
   hw.accum_steps: 4
   hw.grad_ckpt: true
   hw.eval_batch_size: 64
-  data.user_sample_pct: 3
+  data.user_sample_pct: 5
   data.max_users: 10000
   data.max_seq_len: 30
   train.batch_size: 32
@@ -51,7 +51,7 @@ colab:      # Colab free T4 (~15GB): fp16 AMP, full batch; outputs on Google Dri
   hw.accum_steps: 1
   hw.grad_ckpt: false
   hw.eval_batch_size: 512
-  data.user_sample_pct: 5
+  data.user_sample_pct: 8
   data.max_users: 20000
   data.max_seq_len: 50
   train.batch_size: 256

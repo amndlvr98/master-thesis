@@ -51,13 +51,14 @@ def from_args(a):
 def setup_hw(cfg):
     """Pick device and apply hw.* options (threads, GPU memory cap). Returns 'cuda' or 'cpu'."""
     import torch
+    from src.log import log
     hw, want, ok = cfg["hw"], cfg["hw"]["device"], torch.cuda.is_available()
     if want == "cuda" and not ok:
-        print("WARNING: hw.device=cuda but CUDA is unavailable -> using cpu", flush=True)
+        log("WARNING: hw.device=cuda but CUDA is unavailable (CPU-only PyTorch build?) -> using cpu")
     dev = "cuda" if want in ("cuda", "auto") and ok else "cpu"
     if hw.get("threads"):
         torch.set_num_threads(hw["threads"])
     if dev == "cuda" and hw.get("gpu_mem_fraction"):
         torch.cuda.set_per_process_memory_fraction(hw["gpu_mem_fraction"])
-    print(f"device={dev}" + (f" ({torch.cuda.get_device_name(0)})" if dev == "cuda" else f" threads={torch.get_num_threads()}"), flush=True)
+    log(f"device={dev}" + (f" ({torch.cuda.get_device_name(0)})" if dev == "cuda" else f" threads={torch.get_num_threads()}"))
     return dev

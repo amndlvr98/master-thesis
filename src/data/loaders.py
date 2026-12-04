@@ -5,6 +5,8 @@ Run smoke check: python -m src.data.loaders
 import os, pickle
 import numpy as np, torch, yaml
 from torch.utils.data import Dataset, DataLoader
+from tqdm import tqdm
+from src.log import log, step
 
 
 def load_split(cfg):
@@ -60,7 +62,7 @@ class EvalSet(Dataset):
         assert N > n + max(len(h) for _, h, _ in self.rows) + 1, "too few items for n_neg_eval"
         rng = np.random.default_rng(cfg["seed"] + (1 if split == "val" else 2))
         self.cand = np.empty((len(self.rows), n + 1), dtype=np.int64)
-        for r, (_, h, t) in enumerate(self.rows):
+        for r, (_, h, t) in enumerate(tqdm(self.rows, desc=f"eval candidates ({split})", leave=False, mininterval=2)):
             seen, neg = set(h) | {t}, []
             while len(neg) < n:
                 neg = list(dict.fromkeys(neg + [x for x in rng.integers(1, N + 1, 2 * n).tolist() if x not in seen]))
@@ -75,11 +77,14 @@ class EvalSet(Dataset):
 
 
 def get_loaders(cfg):
-    sp, eb = load_split(cfg), cfg.get("hw", {}).get("eval_batch_size", 512)
-    tr = TrainSet(sp, cfg)
+    with step("load split + build train/val/test datasets"):
+        sp, eb = load_split(cfg), cfg.get("hw", {}).get("eval_batch_size", 512)
+        tr = TrainSet(sp, cfg)
+        va, te = EvalSet(sp, "val", cfg), EvalSet(sp, "test", cfg)
+        log(f"  users={sp['n_users']:,} items={sp['n_items']:,} train instances={len(tr):,} val={len(va):,} test={len(te):,}")
     dl = lambda ds, **k: DataLoader(ds, **k)
     return (sp, dl(tr, batch_size=cfg["train"]["batch_size"], shuffle=True, collate_fn=tr.collate),
-            dl(EvalSet(sp, "val", cfg), batch_size=eb), dl(EvalSet(sp, "test", cfg), batch_size=eb))
+            dl(va, batch_size=eb), dl(te, batch_size=eb))
 
 
 if __name__ == "__main__":

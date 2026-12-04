@@ -3,15 +3,35 @@ Raw files (put in paths.raw): <category>.jsonl and meta_<category>.jsonl (.gz ok
 2023 data: HF dataset McAuley-Lab/Amazon-Reviews-2023 (review_categories/, meta_categories/).
 Run: python -m src.data.preprocess [--debug]
 """
-import argparse, gzip, json, os, zlib
+import argparse, contextlib, gzip, io, json, os, zlib
+from tqdm import tqdm
+from src.log import log, setup, step
 from src.config import add_args, from_args
 import pandas as pd, yaml
 
 
-def _open(p):
-    if p.lower().endswith(".gz"):
-        return gzip.open(p, "rt", encoding="utf-8")
-    return open(p, encoding="utf-8")
+def _lines(path, desc):  # line iterator with a byte-based progress bar (+ETA); works for .gz too
+    raw = open(path, "rb")
+    stream = gzip.GzipFile(fileobj=raw) if path.lower().endswith(".gz") else raw
+    bar = tqdm(total=os.path.getsize(path), unit="B", unit_scale=True, desc=desc, mininterval=2)
+    try:
+        for n, l in enumerate(io.TextIOWrapper(stream, encoding="utf-8")):
+            if n % 20000 == 0:
+                bar.update(raw.tell() - bar.n)
+            yield l
+    finally:
+        bar.update(max(raw.tell() - bar.n, 0))
+        bar.close()
+        raw.close()
+
+
+@contextlib.contextmanager
+def _open(path, desc=""):
+    g = _lines(path, desc)
+    try:
+        yield g
+    finally:
+        g.close()
 
 
 def _find(raw, cat, meta):
@@ -41,7 +61,7 @@ def _quick_user(l):  # cheap user-id peek so skipped users are not JSON-parsed
 
 def read_reviews(path, max_lines=None, pct=100):
     rows = []
-    with _open(path) as f:
+    with _open(path, "reviews") as f:
         for n, l in enumerate(f):
             if max_lines and n >= max_lines:
                 break
@@ -79,7 +99,7 @@ def item_text(d):
 
 def read_meta(path, keep):
     out = {}
-    with _open(path) as f:
+    with _open(path, "meta") as f:
         for l in f:
             d = json.loads(l)
             a = _first(d, "parent_asin", "asin")
@@ -94,26 +114,41 @@ def main():
     ap.add_argument("--debug", action="store_true")
     a = ap.parse_args()
     cfg = from_args(a)
+    setup("preprocess" + ("-debug" if a.debug else ""), cfg)
     P, D = cfg["paths"], cfg["data"]
     max_lines, max_users, pct = (200000, 2000, 100) if a.debug else (D.get("max_lines"), D.get("max_users"), D.get("user_sample_pct", 100))
-    cat = D["category"]
-    df = kcore(read_reviews(_find(P["raw"], cat, False), max_lines, pct), D["kcore"])
+    cat, k = D["category"], D["kcore"]
+    log(f"profile={cfg['profile']} out={P['proc']} user_sample_pct={pct} max_users={max_users} kcore={k} max_lines={max_lines}")
+    rf, mf = _find(P["raw"], cat, False), _find(P["raw"], cat, True)
+    log(f"review file: {rf} | meta file: {mf}")
+    with step("read reviews (hash-sampled users)"):
+        df = read_reviews(rf, max_lines, pct)
+        log(f"  rows kept: {len(df):,} | users: {df.u.nunique():,} | items: {df.i.nunique():,}")
+    with step(f"{k}-core filter"):
+        df = kcore(df, k)
+        log(f"  after k-core: users {df.u.nunique():,} | items {df.i.nunique():,} | interactions {len(df):,}")
     if max_users and df.u.nunique() > max_users:
-        keep = df.u.drop_duplicates().sample(max_users, random_state=cfg["seed"])
-        df = kcore(df[df.u.isin(keep)], D["kcore"])
-    df["u"] = df.u.factorize()[0] + 1  # 0 reserved for padding
-    codes, asins = df.i.factorize()
-    df["i"] = codes + 1
-    df = df.sort_values(["u", "ts"])
-    meta = read_meta(_find(P["raw"], cat, True), set(asins))
-    items = pd.DataFrame({"i": range(1, len(asins) + 1), "asin": asins})
-    items["text"] = items.asin.map(meta).fillna("unknown item")
-    os.makedirs(P["proc"], exist_ok=True)
-    df.to_csv(os.path.join(P["proc"], "interactions.csv"), index=False)
-    items.to_csv(os.path.join(P["proc"], "items.csv"), index=False)
-    print(f"users={df.u.nunique()} items={len(items)} inter={len(df)} "
-          f"no_meta={int((items.text == 'unknown item').sum())}")
-
+        with step(f"subsample to {max_users:,} users + k-core"):
+            keep = df.u.drop_duplicates().sample(max_users, random_state=cfg["seed"])
+            df = kcore(df[df.u.isin(keep)], k)
+            log(f"  users {df.u.nunique():,} | items {df.i.nunique():,} | interactions {len(df):,}")
+    elif max_users:
+        log(f"WARNING: only {df.u.nunique():,} users < max_users={max_users:,}; raise data.user_sample_pct for more")
+    with step("remap ids + sort by time"):
+        df["u"] = df.u.factorize()[0] + 1  # 0 reserved for padding
+        codes, asins = df.i.factorize()
+        df["i"] = codes + 1
+        df = df.sort_values(["u", "ts"])
+    with step("read item metadata"):
+        meta = read_meta(mf, set(asins))
+        items = pd.DataFrame({"i": range(1, len(asins) + 1), "asin": asins})
+        items["text"] = items.asin.map(meta).fillna("unknown item")
+    with step("write csv"):
+        os.makedirs(P["proc"], exist_ok=True)
+        df.to_csv(os.path.join(P["proc"], "interactions.csv"), index=False)
+        items.to_csv(os.path.join(P["proc"], "items.csv"), index=False)
+    log(f"DONE users={df.u.nunique()} items={len(items)} inter={len(df)} avg_seq={len(df) / df.u.nunique():.1f} "
+        f"no_meta={int((items.text == 'unknown item').sum())}")
 
 if __name__ == "__main__":
     main()

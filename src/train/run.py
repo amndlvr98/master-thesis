@@ -4,6 +4,8 @@ Out: <ckpt>/<run>/{last,best}.pt and results/<run>.json (val/test metrics, sec/e
 import argparse, json, os, random, time
 import numpy as np, torch, torch.nn.functional as F, yaml
 from src.config import load_cfg, setup_hw
+from src.log import log, setup
+from tqdm import tqdm
 from src.data.loaders import get_loaders
 from src.eval.metrics import evaluate, fmt
 from src.models import build
@@ -35,6 +37,9 @@ def main():
     if a.seed is not None:
         cfg["seed"] = a.seed
     seed = cfg["seed"]
+    t_start = time.time()
+    run = f"{a.variant or a.model}{a.tag}_s{seed}" + ("-debug" if a.debug else "")
+    setup(run, cfg)
     random.seed(seed), np.random.seed(seed), torch.manual_seed(seed)
     dev = setup_hw(cfg)
     T, k = cfg["train"], cfg["eval"]["k"]
@@ -42,11 +47,12 @@ def main():
     use_amp, acc = hw["amp"] and dev == "cuda", max(1, hw["accum_steps"])
     ac = lambda: torch.autocast("cuda", dtype=torch.float16, enabled=use_amp)
     scaler = torch.amp.GradScaler("cuda", enabled=use_amp)
-    print(f"profile={cfg['profile']} batch={T['batch_size']}x{acc} amp={use_amp} grad_ckpt={hw['grad_ckpt']} "
-          f"max_users={cfg['data']['max_users']} seq={cfg['data']['max_seq_len']} epochs={T['epochs']}", flush=True)
+    log(f"profile={cfg['profile']} batch={T['batch_size']}x{acc} amp={use_amp} grad_ckpt={hw['grad_ckpt']} "
+          f"max_users={cfg['data']['max_users']} seq={cfg['data']['max_seq_len']} epochs={T['epochs']}")
     run = f"{a.variant or a.model}{a.tag}_s{seed}" + ("-debug" if a.debug else "")
     sp, tl, vl, tel = get_loaders(cfg)
     model = build(a.model, cfg, sp).to(dev)
+    log(f"model {a.model}: {sum(p.numel() for p in model.parameters()):,} parameters")
     opt = torch.optim.Adam(model.parameters(), lr=T["lr"], weight_decay=T["weight_decay"])
     cd = ckpt_dir(cfg, run)
     last, bestp = os.path.join(cd, "last.pt"), os.path.join(cd, "best.pt")
@@ -55,15 +61,17 @@ def main():
         s = torch.load(last, map_location=dev)
         model.load_state_dict(s["model"]), opt.load_state_dict(s["opt"])
         ep0, best, bad, best_ep, times = s["ep"], s["best"], s["bad"], s["best_ep"], s["times"]
-        print(f"resumed from epoch {ep0}")
+        log(f"resumed from epoch {ep0} (best val ndcg {best:.4f} at epoch {best_ep})")
     epochs = 2 if a.debug else T["epochs"]
     for ep in range(ep0 + 1, epochs + 1):
         if bad >= T["patience"]:
+            log(f"early stop (best epoch {best_ep}, val ndcg {best:.4f})")
             break
         model.train()
         t0, tot, n = time.time(), 0.0, 0
         nb = min(20, len(tl)) if a.debug else len(tl)
         opt.zero_grad(set_to_none=True)
+        bar = tqdm(total=nb, desc=f"ep {ep}/{epochs} train", leave=False, mininterval=1)
         for i, b in enumerate(tl):
             if i >= nb:
                 break
@@ -79,6 +87,10 @@ def main():
                 scaler.update()
                 opt.zero_grad(set_to_none=True)
             tot, n = tot + loss.item(), n + 1
+            bar.update(1)
+            if n % 10 == 0:
+                bar.set_postfix(loss=f"{tot / n:.4f}")
+        bar.close()
         times.append(time.time() - t0)
         msg = f"ep {ep} loss {tot / n:.4f} t {times[-1]:.0f}s"
         if dev == "cuda":
@@ -86,7 +98,7 @@ def main():
         if ep % T["eval_every"] == 0:
             model.eval()
             with ac():
-                r = evaluate(model.score, vl, sp, k, dev)
+                r = evaluate(model.score, vl, sp, k, dev, desc="validate")
             sc = r[f"ndcg@{k}/all"]
             msg += f" | val ndcg {sc:.4f} hr {r[f'hr@{k}/all']:.4f}"
             if sc > best:
@@ -94,21 +106,23 @@ def main():
                 torch.save(model.state_dict(), bestp)
             else:
                 bad += 1
-        print(msg, flush=True)
+        log(msg)
         torch.save({"model": model.state_dict(), "opt": opt.state_dict(), "ep": ep, "best": best,
                     "bad": bad, "best_ep": best_ep, "times": times}, last)
     if os.path.exists(bestp):
         model.load_state_dict(torch.load(bestp, map_location=dev))
     model.eval()
     with ac():
-        val = evaluate(model.score, vl, sp, k, dev)
-        test, raw = evaluate(model.score, tel, sp, k, dev, raw=True)
-    print("TEST:", fmt(test, k))
+        val = evaluate(model.score, vl, sp, k, dev, desc="final val")
+        test, raw = evaluate(model.score, tel, sp, k, dev, raw=True, desc="final test")
+    log("VAL:  " + fmt(val, k))
+    log("TEST: " + fmt(test, k))
     os.makedirs(cfg["paths"]["results"], exist_ok=True)
     np.savez(os.path.join(cfg["paths"]["results"], f"{run}_test.npz"), **raw)  # per-user ranks/segments
     with open(os.path.join(cfg["paths"]["results"], f"{run}.json"), "w") as f:
         json.dump({"run": run, "model": a.variant or a.model, "seed": seed, "debug": a.debug, "best_epoch": best_ep, "epochs_run": len(times),
                    "sec_per_epoch": float(np.mean(times)) if times else None, "val": val, "test": test}, f, indent=1)
+    log(f"DONE {run} | total {(time.time() - t_start) / 60:.1f} min | best epoch {best_ep} | results saved")
 
 
 if __name__ == "__main__":

@@ -1,7 +1,8 @@
 """Run variants x seeds sequentially. Finished runs are skipped; interrupted runs resume (run.py).
 python -m src.train.sweep [--variants a b ...] [--seeds 1 2 3] [--tag t] [--set k=v ...] [--debug]"""
-import argparse, os, subprocess, sys
+import argparse, os, subprocess, sys, time
 from src.config import load_cfg
+from src.log import log, setup
 
 DEF = ["sasrec", "mamba", "lightgcn", "afhe_LM_fixed", "afhe_LM_adaptive", "afhe_LMG_fixed", "afhe_LMG_adaptive"]
 
@@ -17,17 +18,21 @@ def main():
     ap.add_argument("--debug", action="store_true")
     a = ap.parse_args()
     cfg = load_cfg(a.config, a.profile)
+    setup("sweep", cfg)
+    log(f"sweep: variants={a.variants} seeds={a.seeds or cfg['eval']['seeds']} profile={cfg['profile']}")
     for v in a.variants:
         for s in a.seeds or cfg["eval"]["seeds"]:
             name = f"{v}{a.tag}_s{s}" + ("-debug" if a.debug else "")
             if os.path.exists(os.path.join(cfg["paths"]["results"], name + ".json")):
-                print("skip", name)
+                log(f"skip {name} (already done)")
                 continue
             cmd = [sys.executable, "-m", "src.train.run", "--config", a.config, "--variant", v, "--seed", str(s), "--tag", a.tag]
             cmd += (["--profile", a.profile] if a.profile else [])
             cmd += (["--debug"] if a.debug else []) + (["--set"] + a.set if a.set else [])
-            print(">>", " ".join(cmd), flush=True)
+            t0 = time.time()
+            log(f">> start {name}: " + " ".join(cmd))
             subprocess.run(cmd, check=True)
+            log(f"<< finished {name} in {(time.time() - t0) / 60:.1f} min")
 
 
 if __name__ == "__main__":

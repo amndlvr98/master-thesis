@@ -6,6 +6,7 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np, pandas as pd, torch, yaml
+from tqdm import tqdm
 from src.config import add_args, from_args, setup_hw
 from src.data.loaders import get_loaders
 from src.data.segments import SEGS
@@ -32,7 +33,7 @@ def main():
     model.eval()
     S, S2, H, N = (np.zeros((5, 3)), np.zeros((5, 3)), np.zeros(5), np.zeros(5))
     with torch.no_grad():
-        for b in te:
+        for b in tqdm(te, desc="gate analysis"):
             b = {x: t.to(dev) for x, t in b.items()}
             g = model.fuse(b)[1].cpu().numpy()                      # [B, C, 3]
             seg = sp["seg"][b["cand"].cpu().numpy()]                # [B, C]
