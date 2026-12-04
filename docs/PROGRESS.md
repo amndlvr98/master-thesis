@@ -10,7 +10,7 @@
 - [x] 0009 train-loop
 - [x] 0010 model-lightgcn-branch
 - [x] 0011 model-afhe-fusion
-- [ ] 0012 ablation-configs
+- [x] 0012 ablation-configs
 - [ ] 0013 run-experiments-stats
 - [ ] 0014 gate-analysis-plots
 - [ ] 0015 efficiency-report

@@ -1,0 +1,10 @@
+# Run: python -m src.train.run --variant <name> --seed 1     (override anything: --set model.d_f=128 train.lr=0.0005)
+sasrec:            {model: sasrec}
+mamba:             {model: mamba}
+lightgcn:          {model: lightgcn}
+afhe_LM_fixed:     {model: afhe, set: {model.use: [L, M], model.fusion: fixed}}
+afhe_LM_adaptive:  {model: afhe, set: {model.use: [L, M], model.fusion: adaptive}}
+afhe_LMG_fixed:    {model: afhe, set: {model.use: [L, M, G], model.fusion: fixed}}
+afhe_LMG_adaptive: {model: afhe, set: {model.use: [L, M, G], model.fusion: adaptive}}
+afhe_literal:      {model: afhe, set: {model.pair_term: false}}
+afhe_semseq:       {model: afhe, set: {model.sem_in_seq: true}}
