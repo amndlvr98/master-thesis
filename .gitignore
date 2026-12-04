@@ -7,3 +7,4 @@ data/proc/
 results/*
 !results/.gitkeep
 .ipynb_checkpoints/
+!results/*.json
