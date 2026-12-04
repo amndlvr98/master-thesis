@@ -1,7 +1,7 @@
 # Progress (tick when patch applied and verified by user)
 - [x] 0001 scaffold-repo
 - [x] 0002 data-download-preprocess
-- [ ] 0003 data-split-segments
+- [x] 0003 data-split-segments
 - [ ] 0004 data-loaders-negatives
 - [ ] 0005 semantic-embeddings
 - [ ] 0006 eval-metrics
