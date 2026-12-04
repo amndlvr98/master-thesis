@@ -37,7 +37,7 @@ Required ablations: Mamba | Mamba+sem | Mamba+sem+graph fixed weights (tuned) | 
 - Fixed-weight baseline must be tuned fairly.
 
 ## Patch order
-0001 scaffold-repo · 0002 data-download-preprocess · 0003 data-split-segments · 0004 data-loaders-negatives · 0005 semantic-embeddings · 0006 eval-metrics · 0007 model-sasrec-baseline · 0008 model-mamba-encoder · 0009 train-loop · 0010 model-lightgcn-branch · 0011 model-afhe-fusion · 0012 ablation-configs · 0013 run-experiments-stats · 0014 gate-analysis-plots · 0015 hardware-profiles · 0016 progress-logging · 0017 efficiency-report · 0018 thesis-skeleton · 0019 optional-books-transfer
+0001 scaffold-repo · 0002 data-download-preprocess · 0003 data-split-segments · 0004 data-loaders-negatives · 0005 semantic-embeddings · 0006 eval-metrics · 0007 model-sasrec-baseline · 0008 model-mamba-encoder · 0009 train-loop · 0010 model-lightgcn-branch · 0011 model-afhe-fusion · 0012 ablation-configs · 0013 run-experiments-stats · 0014 gate-analysis-plots · 0015 hardware-profiles · 0016 progress-logging · 0017 eval-extras · 0018 efficiency-report · 0019 thesis-skeleton · 0020 optional-books-transfer
 
 ## 8-week plan
 W1-2 data+baselines (0002-0009) · W3-4 AFHE model (0010-0012) · W5-6 experiments/stats/gate/efficiency (0013-0015) · W7-8 writing (0016) + buffer; 0017 only if ahead.
@@ -49,3 +49,11 @@ W1-2 data+baselines (0002-0009) · W3-4 AFHE model (0010-0012) · W5-6 experimen
 - fusion=fixed: learned global softmax weights (candidate-independent) = the "tuned global fixed-weight" baseline.
 - Collaborative dropout is item-level per step (same masked items across the batch) to simulate cold items.
 - Eval is sampled (1 pos + 100 fixed negatives); Recall@10 == HR@10 (leave-one-out).
+
+## Evaluation extras (patch 0017) - what to run for the thesis tables
+- Baselines (no training): `python -m src.eval.full_rank --baseline popularity --mode sampled` (also `content`, `random`; each over all seeds).
+- Full-catalog ranking (all items, history excluded, 2000 fixed test users): `python -m src.eval.full_rank --variant <v>`; `--baseline <b>`; summary: `python -m src.eval.report --full`.
+- Bootstrap CIs: `python -m src.eval.report --ci [--full]`; paired non-inferiority (H5): `--ci-diff mamba afhe_LMG_adaptive --margin 0.005`.
+- Significance per seed: `--compare A B`. Accuracy-vs-visibility plot: `--tradeoff` (variants afhe_cdrop0/afhe_LMG_adaptive/afhe_cdrop5/afhe_cdrop7).
+- Gate evidence: `python -m src.eval.gate_counterfactual` (graph hidden -> g_G must drop). Ablations: afhe_noavail (gate without c), afhe_LMG_equal (equal sum), afhe_literal (no pair term).
+- New metric gini@K = exposure inequality of recommended items (0 = equal exposure).

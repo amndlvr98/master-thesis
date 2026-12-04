@@ -24,6 +24,7 @@ class AFHE(nn.Module):
         m = cfg["model"]
         d, df = m["emb_dim"], m["d_f"]
         self.fusion, self.pair_term, self.scale = m["fusion"], m["pair_term"], df ** 0.5
+        self.gate_feats, self.force_cold = m.get("gate_feats", True), False  # ablation / analysis switches
         self.use = ["L" in m["use"], "M" in m["use"], "G" in m["use"]]
         sem = torch.from_numpy(np.load(os.path.join(cfg["paths"]["proc"], "sem_emb.npy")))
         counts = torch.tensor(sp["counts"]).float()
@@ -62,12 +63,17 @@ class AFHE(nn.Module):
             zG = self.n(self.P_G(zg))
         else:
             zG, av = torch.zeros_like(zL), (self.counts[cand] > 0).float()
+        if self.force_cold:  # analysis: hide all graph evidence
+            zG, av = zG * 0, av * 0
         zM = self.n(zM)[:, None].expand_as(zL)
         n_i = self.counts[cand] * av
         c = torch.stack([torch.log1p(n_i), torch.log1p(self.ucount[u])[:, None].expand_as(n_i),
                          ((hist > 0).sum(1).float() / self.L_max)[:, None].expand_as(n_i), 1 - av], -1)
+        c = c if self.gate_feats else c * 0
         if self.fusion == "adaptive":
             logits = self.gate(torch.cat([zL, zM, zG, c], -1))
+        elif self.fusion == "equal":
+            logits = torch.zeros(*cand.shape, 3, device=cand.device)
         else:
             logits = self.glog.expand(*cand.shape, 3)
         g = logits.float().masked_fill(self.off, -1e9).softmax(-1)

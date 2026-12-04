@@ -33,6 +33,9 @@ class Evaluator:
             out[f"n/{name}"] = int(m.sum())
         out[f"arp@{k}"] = float(self.counts[rec].mean())
         out[f"coverage@{k}"] = len(np.unique(rec)) / self.n_items
+        c = np.sort(np.bincount(rec.ravel(), minlength=self.n_items + 1)[1:]).astype(float)  # exposure Gini of recommended items
+        n_ = len(c)
+        out[f"gini@{k}"] = float((2 * np.arange(1, n_ + 1) - n_ - 1) @ c / (n_ * c.sum())) if c.sum() > 0 else float("nan")
         rs = self.seg[rec]
         for j, n in enumerate(SEGS):
             out[f"rec_share/{n}"] = float((rs == j).mean())

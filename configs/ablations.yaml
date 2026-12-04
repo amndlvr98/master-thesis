@@ -8,3 +8,8 @@ afhe_LMG_fixed:    {model: afhe, set: {model.use: [L, M, G], model.fusion: fixed
 afhe_LMG_adaptive: {model: afhe, set: {model.use: [L, M, G], model.fusion: adaptive}}
 afhe_literal:      {model: afhe, set: {model.pair_term: false}}
 afhe_semseq:       {model: afhe, set: {model.sem_in_seq: true}}
+afhe_noavail:      {model: afhe, set: {model.gate_feats: false}}      # gate without availability features c
+afhe_LMG_equal:    {model: afhe, set: {model.fusion: equal}}          # plain equal-weight sum fusion (no learning of weights)
+afhe_cdrop0:       {model: afhe, set: {model.collab_dropout: 0.0}}    # accuracy-vs-visibility curve: collab dropout 0 / 0.3(default) / 0.5 / 0.7
+afhe_cdrop5:       {model: afhe, set: {model.collab_dropout: 0.5}}
+afhe_cdrop7:       {model: afhe, set: {model.collab_dropout: 0.7}}
