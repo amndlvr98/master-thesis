@@ -17,7 +17,7 @@
 - [x] 0016 progress-logging
 - [x] 0017 eval-extras
 - [x] 0018 efficiency-report
-- [ ] 0019 thesis-skeleton
+- [x] 0019 thesis-skeleton
 - [ ] 0020 optional-books-transfer
 
 ## Notes / results (user fills)
