@@ -5,4 +5,7 @@ def build(name, cfg, sp):
     if name == "mamba":
         from .mamba import MambaRec
         return MambaRec(sp["n_items"], cfg)
+    if name == "lightgcn":
+        from .lightgcn import LightGCN
+        return LightGCN(sp, cfg)
     raise ValueError(f"unknown model: {name}")

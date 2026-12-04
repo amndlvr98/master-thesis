@@ -8,7 +8,7 @@
 - [x] 0007 model-sasrec-baseline
 - [x] 0008 model-mamba-encoder
 - [x] 0009 train-loop
-- [ ] 0010 model-lightgcn-branch
+- [x] 0010 model-lightgcn-branch
 - [ ] 0011 model-afhe-fusion
 - [ ] 0012 ablation-configs
 - [ ] 0013 run-experiments-stats
