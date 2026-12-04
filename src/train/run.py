@@ -46,7 +46,7 @@ def main():
     random.seed(seed), np.random.seed(seed), torch.manual_seed(seed)
     dev = "cuda" if torch.cuda.is_available() else "cpu"
     T, k = cfg["train"], cfg["eval"]["k"]
-    run = f"{a.variant or a.model}{a.tag}_s{seed}"
+    run = f"{a.variant or a.model}{a.tag}_s{seed}" + ("-debug" if a.debug else "")
     sp, tl, vl, tel = get_loaders(cfg)
     model = build(a.model, cfg, sp).to(dev)
     opt = torch.optim.Adam(model.parameters(), lr=T["lr"], weight_decay=T["weight_decay"])
@@ -93,11 +93,13 @@ def main():
     if os.path.exists(bestp):
         model.load_state_dict(torch.load(bestp, map_location=dev))
     model.eval()
-    val, test = evaluate(model.score, vl, sp, k, dev), evaluate(model.score, tel, sp, k, dev)
+    val = evaluate(model.score, vl, sp, k, dev)
+    test, raw = evaluate(model.score, tel, sp, k, dev, raw=True)
     print("TEST:", fmt(test, k))
     os.makedirs(cfg["paths"]["results"], exist_ok=True)
+    np.savez(os.path.join(cfg["paths"]["results"], f"{run}_test.npz"), **raw)  # per-user ranks/segments
     with open(os.path.join(cfg["paths"]["results"], f"{run}.json"), "w") as f:
-        json.dump({"run": run, "model": a.variant or a.model, "seed": seed, "best_epoch": best_ep, "epochs_run": len(times),
+        json.dump({"run": run, "model": a.variant or a.model, "seed": seed, "debug": a.debug, "best_epoch": best_ep, "epochs_run": len(times),
                    "sec_per_epoch": float(np.mean(times)) if times else None, "val": val, "test": test}, f, indent=1)
 
 

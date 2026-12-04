@@ -11,7 +11,7 @@
 - [x] 0010 model-lightgcn-branch
 - [x] 0011 model-afhe-fusion
 - [x] 0012 ablation-configs
-- [ ] 0013 run-experiments-stats
+- [x] 0013 run-experiments-stats
 - [ ] 0014 gate-analysis-plots
 - [ ] 0015 efficiency-report
 - [ ] 0016 thesis-skeleton

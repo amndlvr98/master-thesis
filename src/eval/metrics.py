@@ -18,6 +18,9 @@ class Evaluator:
         top = s.topk(self.k, dim=1).indices
         self.recs.append(torch.gather(cand.cpu(), 1, top).numpy())
 
+    def raw(self):
+        return {"rank": np.concatenate(self.ranks), "seg": np.concatenate(self.segt)}
+
     def result(self):
         r, sg, rec = (np.concatenate(x) for x in (self.ranks, self.segt, self.recs))
         k, hit = self.k, r < self.k
@@ -36,13 +39,13 @@ class Evaluator:
 
 
 @torch.no_grad()
-def evaluate(score_fn, loader, sp, k=10, device="cpu"):
+def evaluate(score_fn, loader, sp, k=10, device="cpu", raw=False):
     """score_fn(batch)->[B, 1+n_neg] scores; caller sets model.eval()."""
     ev = Evaluator(sp["counts"], sp["seg"], sp["n_items"], k)
     for b in loader:
         b = {a: v.to(device) for a, v in b.items()}
         ev.update(score_fn(b), b["cand"], b["seg"])
-    return ev.result()
+    return (ev.result(), ev.raw()) if raw else ev.result()
 
 
 def fmt(res, k=10):
