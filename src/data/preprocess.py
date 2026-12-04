@@ -8,9 +8,18 @@ import pandas as pd, yaml
 
 
 def _open(p):
-    if os.path.exists(p):
-        return open(p, encoding="utf-8")
-    return gzip.open(p + ".gz", "rt", encoding="utf-8")
+    if p.lower().endswith(".gz"):
+        return gzip.open(p, "rt", encoding="utf-8")
+    return open(p, encoding="utf-8")
+
+
+def _find(raw, cat, meta):
+    fs = os.listdir(raw)
+    c = [f for f in fs if cat.lower() in f.lower() and ".json" in f.lower()
+         and f.lower().startswith("meta") == meta]
+    if not c:
+        raise FileNotFoundError(f"No {'meta' if meta else 'review'} file for '{cat}' in {os.path.abspath(raw)}; found: {fs}")
+    return os.path.join(raw, sorted(c, key=len)[0])
 
 
 def _first(d, *ks):
@@ -72,7 +81,7 @@ def main():
     P, D = cfg["paths"], cfg["data"]
     max_lines, max_users = (200000, 2000) if a.debug else (None, D["max_users"])
     cat = D["category"]
-    df = kcore(read_reviews(os.path.join(P["raw"], f"{cat}.jsonl"), max_lines), D["kcore"])
+    df = kcore(read_reviews(_find(P["raw"], cat, False), max_lines), D["kcore"])
     if max_users and df.u.nunique() > max_users:
         keep = df.u.drop_duplicates().sample(max_users, random_state=cfg["seed"])
         df = kcore(df[df.u.isin(keep)], D["kcore"])
@@ -80,7 +89,7 @@ def main():
     codes, asins = df.i.factorize()
     df["i"] = codes + 1
     df = df.sort_values(["u", "ts"])
-    meta = read_meta(os.path.join(P["raw"], f"meta_{cat}.jsonl"), set(asins))
+    meta = read_meta(_find(P["raw"], cat, True), set(asins))
     items = pd.DataFrame({"i": range(1, len(asins) + 1), "asin": asins})
     items["text"] = items.asin.map(meta).fillna("unknown item")
     os.makedirs(P["proc"], exist_ok=True)
