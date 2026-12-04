@@ -8,4 +8,7 @@ def build(name, cfg, sp):
     if name == "lightgcn":
         from .lightgcn import LightGCN
         return LightGCN(sp, cfg)
+    if name == "afhe":
+        from .afhe import AFHE
+        return AFHE(sp, cfg)
     raise ValueError(f"unknown model: {name}")

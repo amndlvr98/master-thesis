@@ -41,3 +41,11 @@ Required ablations: Mamba | Mamba+sem | Mamba+sem+graph fixed weights (tuned) | 
 
 ## 8-week plan
 W1-2 data+baselines (0002-0009) · W3-4 AFHE model (0010-0012) · W5-6 experiments/stats/gate/efficiency (0013-0015) · W7-8 writing (0016) + buffer; 0017 only if ahead.
+
+## Design notes (implementation choices / deviations)
+- Streams: z_L=P_L(PLM(i)) (PCA-init), z_M=P_M(Mamba(hist)), z_G=P_G(e_u*e_i) (LightGCN; 0 for cold/masked items, P_G has no bias). All unit-normalized then x sqrt(d_f) (constant scale, direction unchanged).
+- Gate input: [z_L||z_M||z_G||c], c=[log1p(n_i_eff), log1p(n_u), L_u/L_max, I_cold]; n_i_eff and I_cold use graph availability (0 for cold or collab-dropped items).
+- pair_term=true: scorer input = [z_F || z_M*z_L] because z_M(u) and z_L(i) are independent, so an additive z_F alone cannot express user-item matching. Set false for the literal MLP_s(z_F).
+- fusion=fixed: learned global softmax weights (candidate-independent) = the "tuned global fixed-weight" baseline.
+- Collaborative dropout is item-level per step (same masked items across the batch) to simulate cold items.
+- Eval is sampled (1 pos + 100 fixed negatives); Recall@10 == HR@10 (leave-one-out).
