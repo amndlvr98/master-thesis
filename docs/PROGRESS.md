@@ -12,7 +12,7 @@
 - [x] 0011 model-afhe-fusion
 - [x] 0012 ablation-configs
 - [x] 0013 run-experiments-stats
-- [ ] 0014 gate-analysis-plots
+- [x] 0014 gate-analysis-plots
 - [ ] 0015 efficiency-report
 - [ ] 0016 thesis-skeleton
 - [ ] 0017 optional-books-transfer

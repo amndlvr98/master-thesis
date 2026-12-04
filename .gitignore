@@ -9,3 +9,5 @@ results/*
 .ipynb_checkpoints/
 !results/*.json
 !results/*.npz
+!results/*.png
+!results/*.csv
