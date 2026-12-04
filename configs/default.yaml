@@ -3,6 +3,6 @@ paths: {raw: data/raw, proc: data/proc, ckpt: /content/drive/MyDrive/afhe/ckpt, 
 data: {category: Electronics, kcore: 5, max_users: 50000, max_seq_len: 50, cold_item_frac: 0.05}
 segments: {few_max: 5, tail_max: 20, mid_max: 100}   # head > mid_max; cold = unseen in train
 plm: {name: sentence-transformers/all-MiniLM-L6-v2, dim: 384}
-model: {emb_dim: 64, d_f: 64, mamba_layers: 2, heads: 2, sas_layers: 2, dropout: 0.2, collab_dropout: 0.3, gate_hidden: 64}
+model: {emb_dim: 64, d_f: 64, mamba_layers: 2, heads: 2, sas_layers: 2, d_state: 16, d_conv: 4, expand: 2, dropout: 0.2, collab_dropout: 0.3, gate_hidden: 64}
 train: {epochs: 50, batch_size: 256, lr: 0.001, weight_decay: 0.0, n_neg: 100, neg_mode: stratified, patience: 5, eval_every: 1}
 eval: {k: 10, n_neg_eval: 100, seeds: [1, 2, 3]}

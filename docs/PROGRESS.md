@@ -6,7 +6,7 @@
 - [x] 0005 semantic-embeddings
 - [x] 0006 eval-metrics
 - [x] 0007 model-sasrec-baseline
-- [ ] 0008 model-mamba-encoder
+- [x] 0008 model-mamba-encoder
 - [ ] 0009 train-loop
 - [ ] 0010 model-lightgcn-branch
 - [ ] 0011 model-afhe-fusion
