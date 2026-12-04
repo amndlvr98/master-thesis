@@ -4,7 +4,7 @@
 - [x] 0003 data-split-segments
 - [x] 0004 data-loaders-negatives
 - [x] 0005 semantic-embeddings
-- [ ] 0006 eval-metrics
+- [x] 0006 eval-metrics
 - [ ] 0007 model-sasrec-baseline
 - [ ] 0008 model-mamba-encoder
 - [ ] 0009 train-loop
