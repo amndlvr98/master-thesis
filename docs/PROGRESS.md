@@ -2,7 +2,7 @@
 - [x] 0001 scaffold-repo
 - [x] 0002 data-download-preprocess
 - [x] 0003 data-split-segments
-- [ ] 0004 data-loaders-negatives
+- [x] 0004 data-loaders-negatives
 - [ ] 0005 semantic-embeddings
 - [ ] 0006 eval-metrics
 - [ ] 0007 model-sasrec-baseline
