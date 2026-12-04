@@ -21,3 +21,4 @@ thesis/thesis_full.md
 thesis/generated/*.md
 thesis/figures/*.png
 *.docx
+data/cache/

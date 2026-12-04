@@ -109,10 +109,30 @@ def read_meta(path, keep):
     return out
 
 
+def shrink_users(raw, k, max_users, seed, log=print):
+    """Largest user subset whose k-core has <= max_users users. Searches over the NUMBER of raw users (random order) and
+    re-applies the k-core each try, because sampling users AFTER the k-core makes items fall below k and collapses the data."""
+    users = raw.u.drop_duplicates().sample(frac=1.0, random_state=seed).values
+    lo, hi, best, best_n = 0, len(users), None, -1
+    for _ in range(12):
+        mid = (lo + hi) // 2
+        sub = kcore(raw[raw.u.isin(users[:mid])], k)
+        n = sub.u.nunique()
+        log(f"  try {mid:,} raw users -> {n:,} users, {sub.i.nunique():,} items after k-core")
+        if n <= max_users:
+            lo = mid
+            if n > best_n:
+                best, best_n = sub, n
+        else:
+            hi = mid
+    return best
+
+
 def main():
     ap = argparse.ArgumentParser()
     add_args(ap)
     ap.add_argument("--debug", action="store_true")
+    ap.add_argument("--no_cache", action="store_true", help="re-read the raw review file instead of the cached user sample")
     a = ap.parse_args()
     cfg = from_args(a)
     setup("preprocess" + ("-debug" if a.debug else ""), cfg)
@@ -122,19 +142,26 @@ def main():
     log(f"profile={cfg['profile']} out={P['proc']} user_sample_pct={pct} max_users={max_users} kcore={k} max_lines={max_lines}")
     rf, mf = _find(P["raw"], cat, False), _find(P["raw"], cat, True)
     log(f"review file: {rf} | meta file: {mf}")
+    cache = os.path.join(os.path.dirname(os.path.normpath(P["raw"])), "cache", f"{cat}_p{pct}_l{max_lines}.csv.gz")
     with step("read reviews (hash-sampled users)"):
-        df = read_reviews(rf, max_lines, pct)
-        log(f"  rows kept: {len(df):,} | users: {df.u.nunique():,} | items: {df.i.nunique():,}")
+        if os.path.exists(cache) and not a.no_cache:
+            raw = pd.read_csv(cache, dtype={"u": str, "i": str})
+            log(f"  loaded cached sample: {cache} (use --no_cache to re-read the raw file)")
+        else:
+            raw = read_reviews(rf, max_lines, pct)
+            os.makedirs(os.path.dirname(cache), exist_ok=True)
+            raw.to_csv(cache, index=False)
+        log(f"  rows: {len(raw):,} | users: {raw.u.nunique():,} | items: {raw.i.nunique():,}")
     with step(f"{k}-core filter"):
-        df = kcore(df, k)
+        df = kcore(raw, k)
         log(f"  after k-core: users {df.u.nunique():,} | items {df.i.nunique():,} | interactions {len(df):,}")
     if max_users and df.u.nunique() > max_users:
-        with step(f"subsample to {max_users:,} users + k-core"):
-            keep = df.u.drop_duplicates().sample(max_users, random_state=cfg["seed"])
-            df = kcore(df[df.u.isin(keep)], k)
-            log(f"  users {df.u.nunique():,} | items {df.i.nunique():,} | interactions {len(df):,}")
+        with step(f"shrink to <= {max_users:,} users (search over raw-user count, k-core on every try)"):
+            df = shrink_users(raw, k, max_users, cfg["seed"], log)
+            log(f"  kept users {df.u.nunique():,} | items {df.i.nunique():,} | interactions {len(df):,}")
     elif max_users:
         log(f"WARNING: only {df.u.nunique():,} users < max_users={max_users:,}; raise data.user_sample_pct for more")
+    assert len(df) > 0, "no data left after filtering: raise data.user_sample_pct (and/or max_users)"
     with step("remap ids + sort by time"):
         df["u"] = df.u.factorize()[0] + 1  # 0 reserved for padding
         codes, asins = df.i.factorize()
@@ -144,7 +171,7 @@ def main():
         meta = read_meta(mf, set(asins))
         items = pd.DataFrame({"i": range(1, len(asins) + 1), "asin": asins})
         items["text"] = [build_text(meta.get(a, {}), cfg["plm"]) for a in asins]
-        log("  field coverage: " + ", ".join(f"{f} {100 * sum(1 for a in asins if meta.get(a, {}).get(f)) / len(asins):.0f}%" for f in FIELDS))
+        log("  field coverage: " + ", ".join(f"{f} {100 * sum(1 for a in asins if meta.get(a, {}).get(f)) / max(len(asins), 1):.0f}%" for f in FIELDS))
     with step("write csv"):
         os.makedirs(P["proc"], exist_ok=True)
         df.to_csv(os.path.join(P["proc"], "interactions.csv"), index=False)
