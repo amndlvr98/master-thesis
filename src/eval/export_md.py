@@ -40,7 +40,7 @@ def export(rd):
             d = pd.read_csv(f)
             d["txt"] = [f"{a:.4f} [{b:.4f}, {c:.4f}]" for a, b, c in zip(d.ndcg, d.ci_lo, d.ci_hi)]
             write(f"ci{sfx}", d.pivot(index="variant", columns="segment", values="txt").reset_index())
-    for pat in ("efficiency.csv", "tradeoff*.csv", "gate_*.csv", "gatecf_*.csv", "cidiff_*.csv", "compare_*.csv"):
+    for pat in ("efficiency.csv", "ablation_matrix*.csv", "tradeoff*.csv", "gate_*.csv", "gatecf_*.csv", "cidiff_*.csv", "compare_*.csv"):
         for f in sorted(glob.glob(os.path.join(rd, pat))):
             write(os.path.splitext(os.path.basename(f))[0], pd.read_csv(f))
     for p in glob.glob(os.path.join(rd, "*.png")):

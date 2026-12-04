@@ -13,3 +13,8 @@ afhe_LMG_equal:    {model: afhe, set: {model.fusion: equal}}          # plain eq
 afhe_cdrop0:       {model: afhe, set: {model.collab_dropout: 0.0}}    # accuracy-vs-visibility curve: collab dropout 0 / 0.3(default) / 0.5 / 0.7
 afhe_cdrop5:       {model: afhe, set: {model.collab_dropout: 0.5}}
 afhe_cdrop7:       {model: afhe, set: {model.collab_dropout: 0.7}}
+afhe_text_title:   {model: afhe, set: {plm.text_fields: [title]}}                       # item-text ablations (embeddings are created automatically by sweep)
+afhe_text_rich:    {model: afhe, set: {plm.text_fields: [title, categories, store, features, description], plm.max_seq_length: 256}}
+afhe_text_all:     {model: afhe, set: {plm.text_fields: [title, categories, store, main_category, features, description, details], plm.max_seq_length: 256, plm.labels: true}}
+afhe_plm_mpnet:    {model: afhe, set: {plm.name: sentence-transformers/all-mpnet-base-v2, plm.max_seq_length: 256}}   # sentence-transformer ablations
+afhe_plm_bge:      {model: afhe, set: {plm.name: BAAI/bge-small-en-v1.5}}

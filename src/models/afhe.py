@@ -3,6 +3,7 @@ fuse(b) -> (scores [B,C], gate weights [B,C,3] = [g_L, g_M, g_G]); score(b) = fu
 Config (model.*): fusion adaptive|fixed (fixed = learned GLOBAL weights), use [L,M,G] subset, pair_term (adds
 z_M*z_L to the scorer input, since z_M(u) and z_L(i) are independent), sem_in_seq (add semantic emb to history items)."""
 import os, numpy as np, torch, torch.nn as nn, torch.nn.functional as F
+from src.data.text import load_sem
 from .lightgcn import LightGCN
 from .mamba import MambaEncoder
 
@@ -26,7 +27,7 @@ class AFHE(nn.Module):
         self.fusion, self.pair_term, self.scale = m["fusion"], m["pair_term"], df ** 0.5
         self.gate_feats, self.force_cold = m.get("gate_feats", True), False  # ablation / analysis switches
         self.use = ["L" in m["use"], "M" in m["use"], "G" in m["use"]]
-        sem = torch.from_numpy(np.load(os.path.join(cfg["paths"]["proc"], "sem_emb.npy")))
+        sem = torch.from_numpy(load_sem(cfg))
         counts = torch.tensor(sp["counts"]).float()
         nu = np.zeros(sp["n_users"] + 1)
         for u, tr in sp["train"]:

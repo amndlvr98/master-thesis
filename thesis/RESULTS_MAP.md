@@ -13,3 +13,4 @@
 | RQ7 / H7 transfer (optional) | afhe_LMG_adaptive on Books | patch 0020 | summary | 5.8 |
 | baselines | popularity, content, random | `eval.full_rank --baseline X --mode sampled` | summary.csv | 5.1 |
 | full-ranking check | all trained + baselines | `eval.full_rank --variant V` ; `report --full` | summary_full.csv | 5.2 |
+| text / encoder choice | afhe_text_title, afhe_text_rich, afhe_text_all, afhe_plm_mpnet, afhe_plm_bge | `sweep --variants ...` (creates embeddings), `report --matrix` | ablation_matrix.csv, summary.csv | 5.4 |

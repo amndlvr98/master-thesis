@@ -1,6 +1,7 @@
 """Non-trained baselines: score_fn(batch) -> [B, C]. popularity / content (PLM-embedding profile of the history) / random."""
 import os, numpy as np, torch
 import torch.nn.functional as F
+from src.data.text import load_sem
 
 
 def popularity(sp, cfg, dev):
@@ -9,7 +10,7 @@ def popularity(sp, cfg, dev):
 
 
 def content(sp, cfg, dev):
-    sem = F.normalize(torch.from_numpy(np.load(os.path.join(cfg["paths"]["proc"], "sem_emb.npy"))).to(dev), dim=-1)
+    sem = F.normalize(torch.from_numpy(load_sem(cfg)).to(dev), dim=-1)
 
     def f(b):
         prof = F.normalize(sem[b["hist"]].sum(1), dim=-1)      # pad rows are zero

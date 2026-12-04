@@ -35,6 +35,7 @@ def load_cfg(path="configs/default.yaml", profile=None, variant=None, sets=()):
         for k, v in cfg["paths"].items():
             if str(v).startswith(DRIVE):
                 cfg["paths"][k] = str(v).replace(DRIVE, "drive_afhe", 1)
+    validate(cfg)
     return cfg
 
 
@@ -62,3 +63,35 @@ def setup_hw(cfg):
         torch.cuda.set_per_process_memory_fraction(hw["gpu_mem_fraction"])
     log(f"device={dev}" + (f" ({torch.cuda.get_device_name(0)})" if dev == "cuda" else f" threads={torch.get_num_threads()}"))
     return dev
+
+
+def flat(d, prefix=""):
+    out = {}
+    for k, v in d.items():
+        out.update(flat(v, f"{prefix}{k}.") if isinstance(v, dict) else {f"{prefix}{k}": v})
+    return out
+
+
+def validate(cfg):
+    """Fail early on invalid option values/combinations."""
+    from src.data.text import FIELDS
+    m, p, hw, d, t = cfg["model"], cfg["plm"], cfg["hw"], cfg["data"], cfg["train"]
+    assert m["fusion"] in ("adaptive", "fixed", "equal"), f"model.fusion={m['fusion']!r}"
+    assert m["use"] and set(m["use"]) <= {"L", "M", "G"}, f"model.use={m['use']!r} must be a subset of L,M,G"
+    assert 0 <= m["collab_dropout"] < 1, "model.collab_dropout must be in [0,1)"
+    bad = [f for f in p["text_fields"] if f not in FIELDS]
+    assert p["text_fields"] and not bad, f"plm.text_fields invalid {bad}; allowed {FIELDS}"
+    assert "default" in p["max_chars"], "plm.max_chars needs a 'default' entry"
+    assert hw["device"] in ("auto", "cpu", "cuda"), f"hw.device={hw['device']!r}"
+    assert hw["accum_steps"] >= 1 and t["batch_size"] >= 1 and d["max_seq_len"] >= 2
+    assert 0 < d.get("user_sample_pct", 100) <= 100, "data.user_sample_pct must be in (0,100]"
+
+
+if __name__ == "__main__":  # python -m src.config [--profile P] [--variant V] [--set k=v ...]  -> print the resolved configuration
+    import argparse
+    ap = argparse.ArgumentParser()
+    add_args(ap)
+    ap.add_argument("--variant")
+    a = ap.parse_args()
+    for k, v in sorted(flat(from_args(a)).items()):
+        print(f"{k} = {v}")

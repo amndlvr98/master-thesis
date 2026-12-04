@@ -19,6 +19,8 @@ NDCG@10, HR@10 (= Recall@10 with one target) overall and per segment of the targ
 | afhe_LMG_equal / _fixed / _adaptive | all three streams: equal / learned global / adaptive weights |
 | afhe_literal, afhe_noavail, afhe_semseq | no pair term / gate without availability features / semantic embedding in history |
 | afhe_cdrop0, _cdrop5, _cdrop7 | collaborative dropout 0, 0.5, 0.7 (default 0.3) |
+| afhe_text_title / _rich / _all | item-text fields given to the sentence encoder (title only / + features, description / all fields) |
+| afhe_plm_mpnet / _bge | other sentence-transformer encoders |
 
 ## 4.5 Implementation
 PyTorch; frozen {{all-MiniLM-L6-v2}} (384-d); embedding size {{64}}, $d_f$ {{64}}, {{2}} Mamba layers, {{3}} LightGCN layers, Adam lr {{1e-3}}, batch {{256 x accum}}, {{n_neg}} negatives, early stopping on validation NDCG@10 (patience {{3}}), seeds {{1,2,3}}. Hardware profile `{{profile}}` ({{GPU/CPU}}); mixed precision {{yes/no}}. Full configuration: `configs/default.yaml`, `configs/profiles.yaml`; logs under `results/<profile>/logs/`.

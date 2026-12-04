@@ -26,7 +26,7 @@ def load(rd, full=False):
 def summary(rd, k, full=False):
     rows = load(rd, full)
     sfx = "_full" if full else ""
-    cols = [f"ndcg@{k}/{s}" for s in ["all"] + SEGS] + [f"hr@{k}/all", f"arp@{k}", f"coverage@{k}", f"gini@{k}", "tail_share", "sec_per_epoch"]
+    cols = [f"ndcg@{k}/{s}" for s in ["all"] + SEGS] + [f"hr@{k}/all", f"mrr@{k}/all", f"arp@{k}", f"coverage@{k}", f"gini@{k}", "tail_share", "sec_per_epoch"]
     df = pd.DataFrame([{"variant": r["model"], **{c: r["flat"].get(c) for c in cols}} for r in rows])
     g = df.groupby("variant")
     mean, std, n = g[cols].mean(), g[cols].std().fillna(0), g.size()
@@ -147,6 +147,45 @@ def tradeoff(rd, k, full=False):
     print(df.round(4).to_string())
 
 
+def matrix(rd, k, full=False):
+    """Ablation matrix: per variant the config options that DIFFER across variants + key metrics (uses manifests in result JSONs)."""
+    by = {}
+    for r in load(rd, full):
+        by.setdefault(r["model"], []).append(r)
+    cf = {v: {kk: str(vv) for kk, vv in rs[0]["manifest"]["config_flat"].items() if not kk.startswith("paths.") and kk not in ("seed", "profile")}
+          for v, rs in by.items() if rs[0].get("manifest")}
+    vary = [kk for kk in sorted({x for c in cf.values() for x in c}) if len({c.get(kk) for c in cf.values()}) > 1]
+    cols = [f"ndcg@{k}/{s}" for s in ["all"] + SEGS] + [f"mrr@{k}/all", f"gini@{k}", "tail_share"]
+    rows = []
+    for v, c in cf.items():
+        fl = pd.DataFrame([r["flat"] for r in by[v]])
+        rows.append({"variant": v, "seeds": len(by[v]), **{kk: c.get(kk, "-") for kk in vary},
+                     **{m: (fl[m].mean() if m in fl else float("nan")) for m in cols}})
+    df = pd.DataFrame(rows)
+    df.to_csv(os.path.join(rd, "ablation_matrix" + ("_full" if full else "") + ".csv"), index=False)
+    print(df.round(4).to_string(index=False))
+
+
+def curves(rd):
+    """Validation NDCG@k per epoch for each variant (lowest seed) -> curves.png."""
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    best = {}
+    for r in load(rd):
+        if r.get("history") and (r["model"] not in best or r["seed"] < best[r["model"]]["seed"]):
+            best[r["model"]] = r
+    fig, ax = plt.subplots(figsize=(6, 4))
+    for v, r in sorted(best.items()):
+        pts = [(h["epoch"], h["val_ndcg"]) for h in r["history"] if h["val_ndcg"] is not None]
+        ax.plot(*zip(*pts), label=v)
+    ax.set_xlabel("epoch")
+    ax.set_ylabel("validation NDCG@10 (all)")
+    ax.legend(fontsize=6)
+    fig.tight_layout()
+    fig.savefig(os.path.join(rd, "curves.png"), dpi=200)
+
+
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     add_args(ap)
@@ -155,6 +194,8 @@ if __name__ == "__main__":
     ap.add_argument("--ci-diff", nargs=2, metavar=("A", "B"))   # paired bootstrap B-A, non-inferiority
     ap.add_argument("--margin", type=float, default=0.005)
     ap.add_argument("--tradeoff", action="store_true")          # accuracy vs visibility plot
+    ap.add_argument("--matrix", action="store_true")            # ablation matrix (differing config + metrics)
+    ap.add_argument("--curves", action="store_true")            # validation learning curves
     ap.add_argument("--full", action="store_true")              # use full-ranking results (src.eval.full_rank)
     a = ap.parse_args()
     cfg = from_args(a)
@@ -167,5 +208,9 @@ if __name__ == "__main__":
         ci_table(rd, k, a.full)
     elif a.tradeoff:
         tradeoff(rd, k, a.full)
+    elif a.matrix:
+        matrix(rd, k, a.full)
+    elif a.curves:
+        curves(rd)
     else:
         summary(rd, k, a.full)

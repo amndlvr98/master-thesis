@@ -5,6 +5,7 @@ Run: python -m src.data.preprocess [--debug]
 """
 import argparse, contextlib, gzip, io, json, os, zlib
 from tqdm import tqdm
+from src.data.text import FIELDS, build_text, extract
 from src.log import log, setup, step
 from src.config import add_args, from_args
 import pandas as pd, yaml
@@ -104,7 +105,7 @@ def read_meta(path, keep):
             d = json.loads(l)
             a = _first(d, "parent_asin", "asin")
             if a in keep:
-                out[a] = item_text(d)
+                out[a] = extract(d)
     return out
 
 
@@ -142,13 +143,17 @@ def main():
     with step("read item metadata"):
         meta = read_meta(mf, set(asins))
         items = pd.DataFrame({"i": range(1, len(asins) + 1), "asin": asins})
-        items["text"] = items.asin.map(meta).fillna("unknown item")
+        items["text"] = [build_text(meta.get(a, {}), cfg["plm"]) for a in asins]
+        log("  field coverage: " + ", ".join(f"{f} {100 * sum(1 for a in asins if meta.get(a, {}).get(f)) / len(asins):.0f}%" for f in FIELDS))
     with step("write csv"):
         os.makedirs(P["proc"], exist_ok=True)
         df.to_csv(os.path.join(P["proc"], "interactions.csv"), index=False)
         items.to_csv(os.path.join(P["proc"], "items.csv"), index=False)
+        with open(os.path.join(P["proc"], "items_meta.jsonl"), "w", encoding="utf-8") as fo:  # raw fields -> any text_fields choice later
+            for i, a in zip(items.i, items.asin):
+                fo.write(json.dumps({"i": int(i), "asin": a, **{f: v[:2000] for f, v in meta.get(a, {}).items()}}) + "\n")
     log(f"DONE users={df.u.nunique()} items={len(items)} inter={len(df)} avg_seq={len(df) / df.u.nunique():.1f} "
-        f"no_meta={int((items.text == 'unknown item').sum())}")
+        f"no_meta={sum(a not in meta for a in asins)}")
 
 if __name__ == "__main__":
     main()

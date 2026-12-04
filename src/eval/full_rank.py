@@ -11,6 +11,7 @@ from src.data.loaders import get_loaders, load_split, pad
 from src.eval.metrics import Evaluator, evaluate, fmt
 from src.log import log, setup, step
 from src.models import build
+from src.manifest import collect, save_manifest
 from src.models.baselines import BASELINES
 from src.train.run import ckpt_dir
 
@@ -53,7 +54,7 @@ def main():
     assert a.variant or a.baseline, "give --variant or --baseline"
     assert not (a.variant and a.mode == "sampled"), "sampled results of trained models come from src.train.run"
     cfg0 = from_args(a)
-    name = a.baseline or f"{a.variant}{a.tag}"
+    name = f"{a.baseline or a.variant}{a.tag}"
     setup(f"evalx_{name}_{a.mode}", cfg0)
     dev, k, rd = setup_hw(cfg0), cfg0["eval"]["k"], cfg0["paths"]["results"]
     os.makedirs(rd, exist_ok=True)
@@ -76,6 +77,8 @@ def main():
             model.load_state_dict(torch.load(p, map_location=dev))
             model.eval()
             score_fn = model.score
+        man = collect(cfg, sp, f"{run}_{a.mode}", {"mode": a.mode})
+        save_manifest(cfg, man)
         with step(f"{a.mode} evaluation {run}"):
             if a.mode == "full":
                 res, raw = evaluate_full(score_fn, sp, cfg, dev, a.n_test, a.bs)
@@ -86,7 +89,8 @@ def main():
         log(f"{run} [{a.mode}] " + fmt(res, k))
         np.savez(os.path.join(rd, npz), **raw)
         json.dump({"run": run, "model": name, "seed": seed, "debug": False, "mode": a.mode,
-                   "n_eval": int(len(raw["rank"])), "test": res}, open(os.path.join(rd, out), "w"), indent=1)
+                   "n_eval": int(len(raw["rank"])), "test": res, "manifest": man},
+                  open(os.path.join(rd, out), "w"), indent=1, default=str)
 
 
 if __name__ == "__main__":

@@ -26,10 +26,12 @@ class Evaluator:
         r, sg, rec = (np.concatenate(x) for x in (self.ranks, self.segt, self.recs))
         k, hit = self.k, r < self.k
         nd = np.where(hit, 1 / np.log2(r + 2), 0.0)
+        rr = np.where(hit, 1 / (r + 1), 0.0)
         out = {}
         for name, m in [("all", np.ones(len(r), bool))] + [(n, sg == j) for j, n in enumerate(SEGS)]:
             out[f"ndcg@{k}/{name}"] = float(nd[m].mean()) if m.any() else float("nan")
             out[f"hr@{k}/{name}"] = float(hit[m].mean()) if m.any() else float("nan")
+            out[f"mrr@{k}/{name}"] = float(rr[m].mean()) if m.any() else float("nan")
             out[f"n/{name}"] = int(m.sum())
         out[f"arp@{k}"] = float(self.counts[rec].mean())
         out[f"coverage@{k}"] = len(np.unique(rec)) / self.n_items

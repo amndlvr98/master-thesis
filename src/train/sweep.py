@@ -20,6 +20,7 @@ def main():
     cfg = load_cfg(a.config, a.profile)
     setup("sweep", cfg)
     log(f"sweep: variants={a.variants} seeds={a.seeds or cfg['eval']['seeds']} profile={cfg['profile']}")
+    done_emb = set()
     for v in a.variants:
         for s in a.seeds or cfg["eval"]["seeds"]:
             name = f"{v}{a.tag}_s{s}" + ("-debug" if a.debug else "")
@@ -29,6 +30,10 @@ def main():
             cmd = [sys.executable, "-m", "src.train.run", "--config", a.config, "--variant", v, "--seed", str(s), "--tag", a.tag]
             cmd += (["--profile", a.profile] if a.profile else [])
             cmd += (["--debug"] if a.debug else []) + (["--set"] + a.set if a.set else [])
+            if v.startswith("afhe") and v not in done_emb:  # make sure its sentence-transformer embeddings exist (skips if present)
+                done_emb.add(v)
+                subprocess.run([sys.executable, "-m", "src.data.embed", "--config", a.config, "--variants", v]
+                               + (["--profile", a.profile] if a.profile else []) + (["--set"] + a.set if a.set else []), check=True)
             t0 = time.time()
             log(f">> start {name}: " + " ".join(cmd))
             subprocess.run(cmd, check=True)
