@@ -37,7 +37,7 @@ Required ablations: Mamba | Mamba+sem | Mamba+sem+graph fixed weights (tuned) | 
 - Fixed-weight baseline must be tuned fairly.
 
 ## Patch order
-0001 scaffold-repo · 0002 data-download-preprocess · 0003 data-split-segments · 0004 data-loaders-negatives · 0005 semantic-embeddings · 0006 eval-metrics · 0007 model-sasrec-baseline · 0008 model-mamba-encoder · 0009 train-loop · 0010 model-lightgcn-branch · 0011 model-afhe-fusion · 0012 ablation-configs · 0013 run-experiments-stats · 0014 gate-analysis-plots · 0015 hardware-profiles · 0016 progress-logging · 0017 eval-extras · 0018 efficiency-report · 0019 thesis-skeleton · 0020 text-fields-manifest-reporting · 0021 tutorial · 0022 optional-books-transfer
+0001 scaffold-repo · 0002 data-download-preprocess · 0003 data-split-segments · 0004 data-loaders-negatives · 0005 semantic-embeddings · 0006 eval-metrics · 0007 model-sasrec-baseline · 0008 model-mamba-encoder · 0009 train-loop · 0010 model-lightgcn-branch · 0011 model-afhe-fusion · 0012 ablation-configs · 0013 run-experiments-stats · 0014 gate-analysis-plots · 0015 hardware-profiles · 0016 progress-logging · 0017 eval-extras · 0018 efficiency-report · 0019 thesis-skeleton · 0020 text-fields-manifest-reporting · 0021 tutorial · 0022 single-config · 0023 optional-books-transfer
 
 ## 8-week plan
 W1-2 data+baselines (0002-0009) · W3-4 AFHE model (0010-0012) · W5-6 experiments/stats/gate/efficiency (0013-0015) · W7-8 writing (0016) + buffer; 0017 only if ahead.
@@ -57,3 +57,10 @@ W1-2 data+baselines (0002-0009) · W3-4 AFHE model (0010-0012) · W5-6 experimen
 - Significance per seed: `--compare A B`. Accuracy-vs-visibility plot: `--tradeoff` (variants afhe_cdrop0/afhe_LMG_adaptive/afhe_cdrop5/afhe_cdrop7).
 - Gate evidence: `python -m src.eval.gate_counterfactual` (graph hidden -> g_G must drop). Ablations: afhe_noavail (gate without c), afhe_LMG_equal (equal sum), afhe_literal (no pair term).
 - New metric gini@K = exposure inequality of recommended items (0 = equal exposure).
+
+## Configuration architecture (patch 0022)
+One file, `configs/config.yaml`, mirrors the pipeline and the thesis: Part A = stages 0-10 (seed, paths, compute, data+protocol, segments, item text/sentence-transformer,
+model architecture, training, evaluation, experiment plan, reporting); Part B = profiles (machine/data-size presets); Part C = variants (ablation-matrix rows).
+Each block carries a detailed comment (meaning, allowed values, thesis chapter, command, re-run note). Loader: `src/config.py` (typo and value validation, `python -m src.config`
+shows the resolved config by stage, `--list` shows profiles and variants). Hard-coded defaults of scripts (sweep/efficiency variant lists, full-ranking subset size) now live in
+`experiments.*` and `eval.full_*`. Reference map: `docs/OPTIONS.md`.

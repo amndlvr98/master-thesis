@@ -1,5 +1,5 @@
 """Generic trainer (sampled-softmax CE, positive at index 0). Checkpoints every epoch; auto-resumes.
-Run: python -m src.train.run --model sasrec|mamba|lightgcn|afhe | --variant <configs/ablations.yaml name> [--seed 1] [--tag x] [--debug] [--config f.yaml]
+Run: python -m src.train.run --model sasrec|mamba|lightgcn|afhe | --variant <name from Part C of configs/config.yaml> [--seed 1] [--tag x] [--debug] [--config f.yaml]
 Out: <ckpt>/<run>/{last,best}.pt and results/<run>.json (val/test metrics, sec/epoch)."""
 import argparse, json, os, random, time
 import numpy as np, torch, torch.nn.functional as F, yaml
@@ -23,10 +23,10 @@ def ckpt_dir(cfg, run):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--config", default="configs/default.yaml")
+    ap.add_argument("--config", default="configs/config.yaml")
     ap.add_argument("--model")
-    ap.add_argument("--profile")  # cpu|gtx950|colab|full|quick, see configs/profiles.yaml
-    ap.add_argument("--variant")  # name in configs/ablations.yaml
+    ap.add_argument("--profile")  # cpu|gtx950|colab|full|quick, see Part B of configs/config.yaml
+    ap.add_argument("--variant")  # variant name (Part C of configs/config.yaml)
     ap.add_argument("--set", nargs="*", default=[])  # key.sub=value overrides
     ap.add_argument("--seed", type=int)
     ap.add_argument("--tag", default="")

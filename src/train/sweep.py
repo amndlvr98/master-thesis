@@ -4,14 +4,12 @@ import argparse, os, subprocess, sys, time
 from src.config import load_cfg
 from src.log import log, setup
 
-DEF = ["sasrec", "mamba", "lightgcn", "afhe_LM_fixed", "afhe_LM_adaptive", "afhe_LMG_fixed", "afhe_LMG_adaptive"]
-
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--config", default="configs/default.yaml")
+    ap.add_argument("--config", default="configs/config.yaml")
     ap.add_argument("--profile")
-    ap.add_argument("--variants", nargs="*", default=DEF)
+    ap.add_argument("--variants", nargs="*", help="default: experiments.sweep_variants")
     ap.add_argument("--seeds", nargs="*", type=int)
     ap.add_argument("--tag", default="")
     ap.add_argument("--set", nargs="*", default=[])
@@ -19,9 +17,10 @@ def main():
     a = ap.parse_args()
     cfg = load_cfg(a.config, a.profile)
     setup("sweep", cfg)
-    log(f"sweep: variants={a.variants} seeds={a.seeds or cfg['eval']['seeds']} profile={cfg['profile']}")
+    variants = a.variants or cfg["experiments"]["sweep_variants"]
+    log(f"sweep: variants={variants} seeds={a.seeds or cfg['eval']['seeds']} profile={cfg['profile']}")
     done_emb = set()
-    for v in a.variants:
+    for v in variants:
         for s in a.seeds or cfg["eval"]["seeds"]:
             name = f"{v}{a.tag}_s{s}" + ("-debug" if a.debug else "")
             if os.path.exists(os.path.join(cfg["paths"]["results"], name + ".json")):

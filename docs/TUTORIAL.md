@@ -30,7 +30,7 @@ raw Amazon files ──preprocess──> interactions.csv + items.csv + items_me
 
 A small **gate** network looks at the three vectors plus availability features (how many interactions the item has, ...) and outputs weights `g_L, g_M, g_G` **per candidate**. Items with little graph evidence should get more weight on L/M. Everything else in the project exists to test that claim fairly.
 
-**Key vocabulary:** *segment* = item group by training-interaction count (head, mid, tail, few, cold); *cold item* = held out from training entirely; *variant* = a named experiment configuration (`configs/ablations.yaml`); *profile* = a hardware/data-size preset (`configs/profiles.yaml`); *run* = one variant with one seed.
+**Key vocabulary:** *segment* = item group by training-interaction count (head, mid, tail, few, cold); *cold item* = held out from training entirely; *variant* = a named experiment configuration (Part C of `configs/config.yaml`); *profile* = a hardware/data-size preset (Part B of `configs/config.yaml`); *run* = one variant with one seed.
 
 ---
 
@@ -68,7 +68,7 @@ data/raw/meta_Electronics.jsonl.gz     (item metadata, ~1.3 GB)
 
 ## 3. Project layout
 ```
-configs/   default.yaml (all options)  profiles.yaml (hardware/data presets)  ablations.yaml (named variants)
+configs/   config.yaml  THE ONE config file: Part A base settings (stages 0-10), Part B profiles, Part C variants
 src/
   config.py        load/merge/validate config, `python -m src.config` prints the resolved config
   log.py           console+file logging, timed steps         manifest.py   run manifest (config, git, env, data stats)
@@ -84,51 +84,77 @@ AGENTS.md  rules for any AI assistant working on the repo
 
 ---
 
-## 4. Configuration
+## 4. Configuration: one file, organised like the project
 
-### 4.1 Three layers, one precedence rule
-`default.yaml` < **profile** (`--profile NAME` or `export AFHE_PROFILE=NAME`) < **variant** (`--variant NAME` from `ablations.yaml`) < **`--set key.sub=value`** (command line).
+**Everything is in `configs/config.yaml`.** The file is ordered the way the project runs, every block names the thesis chapter it belongs to, the command that reads it, and from which step you must re-run the pipeline if you change it. Open it side by side with this section.
 
+### 4.1 The three parts of the file
+| Part | What it holds | How you use it |
+|---|---|---|
+| **A: base settings** | stages 0-10 in pipeline order (below) | edit defaults here |
+| **B: profiles** | presets for a machine / data size: `quick`, `cpu`, `gtx950`, `colab`, `full` | `--profile NAME` or `export AFHE_PROFILE=NAME` |
+| **C: variants** | named experiments = rows of the ablation matrix | `--variant NAME` |
+
+**Precedence (later wins):** Part A < profile < variant < `--set section.option=value`.
 ```bash
-export AFHE_PROFILE=cpu                                   # applies to every command in this shell
-python -m src.config                                      # print the resolved config (flat key = value list)
+python -m src.config                                         # resolved config, grouped by stage
+python -m src.config --list                                  # all stages, profiles and variants
 python -m src.config --profile gtx950 --variant afhe_text_rich
 python -m src.train.run --variant mamba --set train.lr=0.0005 model.emb_dim=32
-python -m src.data.embed --set "plm.text_fields=[title,description]"     # quote list values in Git Bash
+python -m src.data.embed --set "plm.text_fields=[title,description]"       # quote lists in Git Bash
 ```
-Use the **same profile for every step** of one experiment line (preprocess ... report), because each profile has its own folders (`data/proc_<profile>`, `results/<profile>`, `checkpoints/<profile>`).
+A misspelt option (`train.lrr`), an unknown profile/variant, or an invalid value (e.g. `model.use=[]`) stops immediately with a message. Use the **same profile for every step** of one experiment line: each profile has its own folders (`data/proc_<profile>`, `results/<profile>`, `checkpoints/<profile>`).
 
-### 4.2 default.yaml, section by section
-| Section | Options (defaults) | What it controls |
-|---|---|---|
-| `seed` | 42 | base seed (runs override it per seed) |
-| `paths` | raw, proc, ckpt, results | folders. Paths under `/content/drive/MyDrive/afhe` map to `./drive_afhe` when not on Colab |
-| `data` | category Electronics, kcore 5, max_users 50000, max_seq_len 50, cold_item_frac 0.05, user_sample_pct 100, max_lines null | dataset size and protocol. `user_sample_pct`: % of users read from the raw file (hash based, low RAM). `max_users`: upper bound after the k-core (searched so the k-core stays valid). `cold_item_frac`: share of items held out as true cold items |
-| `segments` | few_max 5, tail_max 20, mid_max 100 | training-count thresholds: cold=0, few<=5, tail<=20, mid<=100, head>100 |
-| `plm` | name, text_fields, max_chars, labels, prefix, max_seq_length, batch_size, normalize, tag | which sentence-transformer and which item text fields (section 5.4) |
-| `model` | emb_dim 64, d_f 64, mamba_layers 2, gcn_layers 3, dropout 0.2, collab_dropout 0.3, gate_hidden 64, use [L,M,G], fusion adaptive, pair_term true, sem_in_seq false, gate_feats true, ... | architecture and design switches |
-| `train` | epochs 50, batch_size 256, lr 1e-3, n_neg 100, neg_mode stratified, patience 5, clip 5.0 | optimisation |
-| `eval` | k 10, n_neg_eval 100, seeds [1,2,3] | evaluation protocol |
-| `hw` | device auto, threads 0, gpu_mem_fraction null, amp false, accum_steps 1, grad_ckpt false, eval_batch_size 512 | hardware (section 7.4) |
-| `report` | pairs (4 comparisons), margin 0.005, n_boot 1000 | which comparisons REPORT.md shows and the non-inferiority margin |
+### 4.2 Part A, stage by stage
+| Stage | Block | Thesis | Read by | What it controls | Re-run from |
+|---|---|---|---|---|---|
+| 0 | `seed` | repro. | all | base seed: which items are cold, user shuffling | split |
+| 1 | `paths` | - | all | raw / proc / ckpt / results folders | - |
+| 2 | `hw` | - | embed, train, eval | device, threads, GPU memory cap, fp16 AMP, gradient accumulation, activation checkpointing, eval batch | nothing |
+| 3a | `data` acquisition | 4.1 | preprocess | category, k-core, `user_sample_pct`, `max_users`, `max_lines` | preprocess |
+| 3b | `data` protocol | 4.2 | split, loaders | `max_seq_len`, `cold_item_frac` | split |
+| 4 | `segments` | 4.2 | split, metrics | thresholds of few / tail / mid / head | split |
+| 5 | `plm` | 3.2 (L) | embed | sentence-transformer name, item text fields, per-field caps, labels, prefix, token limit | embed |
+| 6 | `model` | 3.2-3.5 | train, eval | 6a sizes, 6b Mamba, 6c SASRec, 6d LightGCN + `collab_dropout`, 6e `sem_in_seq`, 6f gate, 6g `use` / `fusion` / `pair_term` | train |
+| 7 | `train` | 3.6 / 4.5 | train.run | epochs, batch, lr, negatives, early stopping | train |
+| 8 | `eval` | 4.3 | train.run, full_rank | `k`, sampled negatives, **seeds**, full-ranking subset size / batch / user seed | evaluate |
+| 9 | `experiments` | 4.4 | sweep, efficiency | default variant lists of the sweep and of the efficiency benchmark | - |
+| 10 | `report` | 4.6 / 5 | report, final_report | comparison pairs, non-inferiority margin, bootstrap size | report |
 
-`docs/OPTIONS.md` has the full table. Invalid values stop immediately with a message (`config.validate`).
+Re-run order: `preprocess -> split -> embed -> train -> evaluate -> report` (changing an early stage invalidates everything after it). The YAML comments explain each individual option, its allowed values and its effect.
 
-### 4.3 Profiles
+### 4.3 Part B: profiles
 | Profile | Use | Data | Training | Notes |
 |---|---|---|---|---|
-| `quick` | pipeline check on any machine | 1% users, <=2000 | 3 epochs | tiny |
+| `quick` | pipeline check on any machine | 1% users, <=2000 | 3 epochs | results meaningless |
 | `cpu` | your PC without GPU | 2%, <=3000 users, seq 30 | batch 128, 50 negatives, 15 epochs | |
 | `gtx950` | GTX 950 (~1.5 GB) | 5%, <=10000 users, seq 30 | batch 32 x accum 4, grad checkpointing, no AMP | needs a CUDA PyTorch that supports sm_52 |
 | `colab` | free T4 | 8%, <=20000 users, seq 50 | batch 256, fp16 AMP, 20 epochs | outputs on Google Drive |
 | `full` | modifier | all users | 30 epochs | combine: `--profile colab+full` |
 
-### 4.4 Variants (ablation matrix rows)
-Defined in `configs/ablations.yaml`; each is `{model: <family>, set: {dotted.key: value}}`:
-`sasrec, mamba, lightgcn` (baselines) · `afhe_LM_fixed, afhe_LM_adaptive` (semantic+sequential) · `afhe_LMG_equal, afhe_LMG_fixed, afhe_LMG_adaptive` (all three streams: equal / learned global / adaptive weights) · `afhe_literal` (no pair term) · `afhe_noavail` (gate without availability features) · `afhe_semseq` (semantic embedding added to history items) · `afhe_cdrop0/5/7` (collaborative dropout 0/0.5/0.7) · `afhe_text_title/rich/all` (item-text fields) · `afhe_plm_mpnet/bge` (other sentence-transformers).
-**Add your own:** one line, e.g. `afhe_d128: {model: afhe, set: {model.d_f: 128, model.emb_dim: 128}}`, then `python -m src.train.run --variant afhe_d128 --seed 1`.
+### 4.4 Part C: variants (ablation matrix rows)
+Each is `{model: <family>, set: {section.option: value}}`:
+- **C1 baselines:** `sasrec`, `mamba`, `lightgcn`
+- **C2 evidence streams:** `afhe_LM_fixed`, `afhe_LM_adaptive`, `afhe_LMG_equal`, `afhe_LMG_fixed`, `afhe_LMG_adaptive` (the proposed model)
+- **C3 design checks:** `afhe_literal` (no pair term), `afhe_noavail` (gate without availability features), `afhe_semseq`
+- **C4 collaborative-dropout curve:** `afhe_cdrop0`, `afhe_cdrop5`, `afhe_cdrop7`
+- **C5 item text:** `afhe_text_title`, `afhe_text_rich`, `afhe_text_all`
+- **C6 sentence-transformer:** `afhe_plm_mpnet`, `afhe_plm_bge`
 
----
+**Add your own:** one line in Part C, e.g. `afhe_d128: {model: afhe, set: {model.d_f: 128, model.emb_dim: 128}}`, then `python -m src.train.run --variant afhe_d128 --seed 1`. To include it in the default sweep, add its name to `experiments.sweep_variants`.
+
+### 4.5 Common configuration tasks
+| I want to ... | Change | Then re-run from |
+|---|---|---|
+| more data / more users | `data.user_sample_pct`, `data.max_users` (profile or `--set`) | preprocess |
+| fewer GPU out-of-memory errors | `train.batch_size` down + `hw.accum_steps` up, `hw.grad_ckpt=true`, `data.max_seq_len` down | train |
+| other sentence-transformer | `plm.name` (+ `plm.max_seq_length`) | embed |
+| other item text | `plm.text_fields`, `plm.max_chars`, `plm.labels` | embed |
+| larger / smaller segments | `segments.*`, `data.cold_item_frac` | split |
+| more cold items visibility | `model.collab_dropout` up | train |
+| metrics at another cut-off | `eval.k` | evaluate all models |
+| different comparisons in REPORT.md | `report.pairs`, `report.margin` | report |
+| a new experiment row | add a variant in Part C | train that variant |
 
 ## 5. Data pipeline
 
@@ -214,7 +240,7 @@ python -m src.train.run --variant mamba --seed 1                # real run
 python -m src.train.run --variant afhe_LMG_adaptive --seed 1 --set train.epochs=30
 python -m src.train.run --model afhe --tag _try1 --seed 1       # --tag gives a separate run name
 ```
-Flags: `--variant` (from ablations.yaml) or `--model`; `--seed`; `--tag`; `--debug`; `--profile`; `--set ...`.
+Flags: `--variant` (Part C of config.yaml) or `--model`; `--seed`; `--tag`; `--debug`; `--profile`; `--set ...`.
 *Sample log (format; numbers illustrative):*
 ```
 [0:00:03] device=cpu threads=6
@@ -372,8 +398,8 @@ from google.colab import drive; drive.mount('/content/drive')
 
 ## 13. Working on the code
 - **Rules** (`AGENTS.md`): deliver changes as numbered patches; minimum code; all hyperparameters in config; every run saves a manifest; no results claimed without a run; tick `docs/PROGRESS.md`.
-- **Add a variant:** one line in `configs/ablations.yaml` (section 4.4).
-- **Add a config option:** put the default in `configs/default.yaml`, read it in code, add a check in `config.validate` (`src/config.py`). It then appears in the manifest and, when it differs between variants, in the ablation matrix automatically. Document it in `docs/OPTIONS.md`.
+- **Add a variant:** one line in Part C of `configs/config.yaml` (section 4.4).
+- **Add a config option:** put the default (with a comment: meaning, values, re-run note) in the right stage of `configs/config.yaml`, read it in code, add a check in `config.validate` (`src/config.py`). It then appears in the manifest and, when it differs between variants, in the ablation matrix automatically. Document it in `docs/OPTIONS.md`.
 - **Add a model:** write `src/models/<name>.py` with a class exposing `score(batch)` (batch has `u`, `hist`, `cand`; return `[B, C]` scores), register it in `src/models/__init__.py` (`build`), add variants for it.
 - **Git hygiene:** commit your own changes on the feature branch; `data/`, `checkpoints/`, `drive_afhe/`, `patches/` are git-ignored; result JSON/CSV/PNG may be committed.
 

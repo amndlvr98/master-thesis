@@ -13,7 +13,7 @@ Project: AFHE-Rec (master thesis). Read `docs/PROJECT.md` first, then `docs/PROG
 8. Update `docs/PROGRESS.md` (tick the patch) in each patch.
 9. Never claim results; the user supplies numbers.
 
-9. Hardware and data-size options live ONLY in `configs/default.yaml` (`hw`, `data`) + `configs/profiles.yaml`; every script loads config via `src.config.load_cfg/from_args` (profile via `--profile` or env AFHE_PROFILE). See `docs/HARDWARE.md`.
+9. ALL configuration lives in ONE file, `configs/config.yaml` (Part A base settings by pipeline stage 0-10, Part B profiles, Part C variants); no experiment setting may be hard-coded or exist only as a CLI default; every script loads config via `src.config.load_cfg/from_args` (profile via `--profile` or env AFHE_PROFILE). See `docs/HARDWARE.md`.
 
 10. Every run saves a manifest (resolved config, git commit, environment, data stats); every new config option must be validated in `config.validate` and is shown automatically in the ablation matrix. Show config: `python -m src.config --profile P --variant V`.
 

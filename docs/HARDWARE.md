@@ -1,7 +1,7 @@
-# Hardware & data-size profiles (configs/profiles.yaml)
+# Hardware & data-size profiles (configs/config.yaml, Part B)
 Pick ONE profile and use it for every step (`--profile NAME` on each command, or `export AFHE_PROFILE=NAME` in Git Bash).
 Each profile has its own data/results/checkpoint folders, so profiles never overwrite each other.
-Precedence: default.yaml < profile < variant < `--set key=value`. Combine with `+` (e.g. `colab+full`).
+Precedence: config.yaml Part A < profile < variant < `--set key=value`. Combine with `+` (e.g. `colab+full`).
 
 | profile | target | data (users) | batch | key options |
 |---|---|---|---|---|

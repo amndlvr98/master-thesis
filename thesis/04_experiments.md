@@ -23,7 +23,7 @@ NDCG@10, HR@10 (= Recall@10 with one target) overall and per segment of the targ
 | afhe_plm_mpnet / _bge | other sentence-transformer encoders |
 
 ## 4.5 Implementation
-PyTorch; frozen {{all-MiniLM-L6-v2}} (384-d); embedding size {{64}}, $d_f$ {{64}}, {{2}} Mamba layers, {{3}} LightGCN layers, Adam lr {{1e-3}}, batch {{256 x accum}}, {{n_neg}} negatives, early stopping on validation NDCG@10 (patience {{3}}), seeds {{1,2,3}}. Hardware profile `{{profile}}` ({{GPU/CPU}}); mixed precision {{yes/no}}. Full configuration: `configs/default.yaml`, `configs/profiles.yaml`; logs under `results/<profile>/logs/`.
+PyTorch; frozen {{all-MiniLM-L6-v2}} (384-d); embedding size {{64}}, $d_f$ {{64}}, {{2}} Mamba layers, {{3}} LightGCN layers, Adam lr {{1e-3}}, batch {{256 x accum}}, {{n_neg}} negatives, early stopping on validation NDCG@10 (patience {{3}}), seeds {{1,2,3}}. Hardware profile `{{profile}}` ({{GPU/CPU}}); mixed precision {{yes/no}}. Full configuration: `configs/config.yaml` (stages 0-10, profiles, variants); logs under `results/<profile>/logs/`.
 
 ## 4.6 Statistical testing
 Mean $\pm$ std over {{3}} seeds. Per-user NDCG@10: Mann-Whitney U and paired Wilcoxon per seed [as in the proposal]; 95 % bootstrap confidence intervals over users; **non-inferiority** for H5: lower bound of the paired CI of the overall NDCG difference > $-${{0.005}} (margin fixed before seeing results). Candidates are seed-specific, so tests are within a seed.

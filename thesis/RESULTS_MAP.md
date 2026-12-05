@@ -1,5 +1,5 @@
 # Research question / hypothesis -> experiment -> output
-| RQ / H | Variants (configs/ablations.yaml) | Command(s) | Output file(s) | Thesis section |
+| RQ / H | Variants (configs/config.yaml, Part C) | Command(s) | Output file(s) | Thesis section |
 |---|---|---|---|---|
 | RQ1 / H1 semantic helps Mamba | mamba vs afhe_LM_fixed | sweep; `report --compare mamba afhe_LM_fixed` | summary.csv, compare_*.csv | 5.4 |
 | RQ2 graph adds gains | afhe_LM_fixed vs afhe_LMG_fixed; lightgcn | `report --compare afhe_LM_fixed afhe_LMG_fixed` | compare_*.csv | 5.4 |

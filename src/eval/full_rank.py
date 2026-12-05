@@ -17,11 +17,11 @@ from src.train.run import ckpt_dir
 
 
 @torch.no_grad()
-def evaluate_full(score_fn, sp, cfg, dev, n_test=2000, bs=16, split="test", desc="full ranking"):
+def evaluate_full(score_fn, sp, cfg, dev, n_test=None, bs=16, split="test", desc="full ranking"):
     L, k, N = cfg["data"]["max_seq_len"], cfg["eval"]["k"], sp["n_items"]
     rows = sp[split]
     if n_test and len(rows) > n_test:
-        rows = [rows[i] for i in sorted(np.random.default_rng(123).choice(len(rows), n_test, replace=False))]
+        rows = [rows[i] for i in sorted(np.random.default_rng(cfg["eval"]["full_user_seed"]).choice(len(rows), n_test, replace=False))]
     ev = Evaluator(sp["counts"], sp["seg"], N, k)
     allc = torch.arange(1, N + 1, device=dev)
     for s in tqdm(range(0, len(rows), bs), desc=desc, leave=False):
@@ -48,8 +48,8 @@ def main():
     ap.add_argument("--seed", type=int)
     ap.add_argument("--tag", default="")
     ap.add_argument("--mode", choices=["full", "sampled"], default="full")
-    ap.add_argument("--n_test", type=int, default=2000)
-    ap.add_argument("--bs", type=int, default=16)
+    ap.add_argument("--n_test", type=int, help="default: eval.full_n_test (0 = all users)")
+    ap.add_argument("--bs", type=int, help="default: eval.full_batch_size")
     a = ap.parse_args()
     assert a.variant or a.baseline, "give --variant or --baseline"
     assert not (a.variant and a.mode == "sampled"), "sampled results of trained models come from src.train.run"
@@ -81,7 +81,7 @@ def main():
         save_manifest(cfg, man)
         with step(f"{a.mode} evaluation {run}"):
             if a.mode == "full":
-                res, raw = evaluate_full(score_fn, sp, cfg, dev, a.n_test, a.bs)
+                res, raw = evaluate_full(score_fn, sp, cfg, dev, cfg["eval"]["full_n_test"] if a.n_test is None else a.n_test, a.bs or cfg["eval"]["full_batch_size"])
                 out, npz = f"{run}_full.json", f"{run}_fullrank.npz"
             else:
                 res, raw = evaluate(score_fn, te, sp, k, dev, raw=True, desc="sampled test")

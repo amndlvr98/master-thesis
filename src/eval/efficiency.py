@@ -9,7 +9,6 @@ from src.eval.report import load
 from src.log import log, setup, step
 from src.models import build
 
-DEF = ["sasrec", "mamba", "lightgcn", "afhe_LM_fixed", "afhe_LMG_fixed", "afhe_LMG_adaptive"]
 
 
 @torch.no_grad()
@@ -27,16 +26,17 @@ def bench(model, batches, dev):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--config", default="configs/default.yaml")
+    ap.add_argument("--config", default="configs/config.yaml")
     ap.add_argument("--profile")
-    ap.add_argument("--variants", nargs="*", default=DEF)
-    ap.add_argument("--n_batches", type=int, default=20)
+    ap.add_argument("--variants", nargs="*", help="default: experiments.efficiency_variants")
+    ap.add_argument("--n_batches", type=int, help="default: experiments.efficiency_batches")
     a = ap.parse_args()
     cfg0 = load_cfg(a.config, a.profile)
     setup("efficiency", cfg0)
+    variants, n_batches = a.variants or cfg0["experiments"]["efficiency_variants"], a.n_batches or cfg0["experiments"]["efficiency_batches"]
     dev = setup_hw(cfg0)
     sp, _, _, te = get_loaders(cfg0)
-    full = list(itertools.islice(te, a.n_batches))
+    full = list(itertools.islice(te, n_batches))
     batches = [{k: v.to(dev) for k, v in b.items()} for b in full]
     one = [{k: v[i:i + 1] for k, v in batches[0].items()} for i in range(min(50, len(batches[0]["u"])))]
     n_cand = sum(len(b["u"]) * b["cand"].shape[1] for b in batches)
@@ -44,7 +44,7 @@ def main():
     for r in load(cfg0["paths"]["results"]):
         spe.setdefault(r["model"], []).append(r["sec_per_epoch"])
     rows = []
-    for v in a.variants:
+    for v in variants:
         cfg = load_cfg(a.config, a.profile, v)
         with step(f"benchmark {v}"):
             model = build(cfg["_model"], cfg, sp).to(dev).eval()
