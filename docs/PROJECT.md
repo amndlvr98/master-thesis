@@ -37,7 +37,7 @@ Required ablations: Mamba | Mamba+sem | Mamba+sem+graph fixed weights (tuned) | 
 - Fixed-weight baseline must be tuned fairly.
 
 ## Patch order
-0001 scaffold-repo · 0002 data-download-preprocess · 0003 data-split-segments · 0004 data-loaders-negatives · 0005 semantic-embeddings · 0006 eval-metrics · 0007 model-sasrec-baseline · 0008 model-mamba-encoder · 0009 train-loop · 0010 model-lightgcn-branch · 0011 model-afhe-fusion · 0012 ablation-configs · 0013 run-experiments-stats · 0014 gate-analysis-plots · 0015 hardware-profiles · 0016 progress-logging · 0017 eval-extras · 0018 efficiency-report · 0019 thesis-skeleton · 0020 text-fields-manifest-reporting · 0021 optional-books-transfer
+0001 scaffold-repo · 0002 data-download-preprocess · 0003 data-split-segments · 0004 data-loaders-negatives · 0005 semantic-embeddings · 0006 eval-metrics · 0007 model-sasrec-baseline · 0008 model-mamba-encoder · 0009 train-loop · 0010 model-lightgcn-branch · 0011 model-afhe-fusion · 0012 ablation-configs · 0013 run-experiments-stats · 0014 gate-analysis-plots · 0015 hardware-profiles · 0016 progress-logging · 0017 eval-extras · 0018 efficiency-report · 0019 thesis-skeleton · 0020 text-fields-manifest-reporting · 0021 tutorial · 0022 optional-books-transfer
 
 ## 8-week plan
 W1-2 data+baselines (0002-0009) · W3-4 AFHE model (0010-0012) · W5-6 experiments/stats/gate/efficiency (0013-0015) · W7-8 writing (0016) + buffer; 0017 only if ahead.

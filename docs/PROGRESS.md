@@ -19,6 +19,7 @@
 - [x] 0018 efficiency-report
 - [x] 0019 thesis-skeleton
 - [x] 0020 text-fields-manifest-reporting
-- [ ] 0021 optional-books-transfer
+- [x] 0021 tutorial
+- [ ] 0022 optional-books-transfer
 
 ## Notes / results (user fills)
