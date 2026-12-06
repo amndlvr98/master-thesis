@@ -42,7 +42,8 @@ def main():
     n_cand = sum(len(b["u"]) * b["cand"].shape[1] for b in batches)
     spe = {}
     for r in load(cfg0["paths"]["results"]):
-        spe.setdefault(r["model"], []).append(r["sec_per_epoch"])
+        if r.get("sec_per_epoch") is not None:  # baselines (popularity, content, random) are not trained: no epoch time
+            spe.setdefault(r["model"], []).append(r["sec_per_epoch"])
     rows = []
     for v in variants:
         cfg = load_cfg(a.config, a.profile, v)
