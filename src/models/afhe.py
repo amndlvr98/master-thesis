@@ -28,6 +28,8 @@ class AFHE(nn.Module):
         self.gate_feats, self.force_cold = m.get("gate_feats", True), False  # ablation / analysis switches
         self.use = ["L" in m["use"], "M" in m["use"], "G" in m["use"]]
         sem = torch.from_numpy(load_sem(cfg))
+        assert sem.shape[0] == sp["n_items"] + 1, (f"semantic embeddings have {sem.shape[0]} rows but the data has {sp['n_items'] + 1} (item set changed): "
+                                                  "re-run  python -m src.data.embed")
         counts = torch.tensor(sp["counts"]).float()
         nu = np.zeros(sp["n_users"] + 1)
         for u, tr in sp["train"]:

@@ -2,20 +2,23 @@
 + sem_<tag>.json (model, fields, limits, token/truncation stats, examples). Text and model come from config plm.*; the file name
 encodes them (tag), so several text/model choices live side by side and ablation variants pick theirs automatically.
 python -m src.data.embed [--profile P] [--set plm.name=... "plm.text_fields=[title,description]"] [--variants afhe_text_rich afhe_plm_mpnet] [--force]"""
-import argparse, json, os, time
+import argparse, hashlib, json, os, time
 import numpy as np, pandas as pd
 from src.config import add_args, load_cfg, setup_hw
-from src.data.text import build_text, emb_path, emb_tag
+from src.data.text import build_text, emb_info, emb_path, emb_tag
 from src.log import log, setup, step
 
 
 def embed_one(cfg, dev, bs, force=False):
     P, M = cfg["paths"], cfg["plm"]
     out = emb_path(cfg)
-    if os.path.exists(out) and not force:
-        log(f"embedding exists, skip: {out}")
-        return out
     items = pd.read_csv(os.path.join(P["proc"], "items.csv")).sort_values("i")
+    items_id = hashlib.sha1(",".join(items.asin.astype(str)).encode()).hexdigest()[:8]  # fingerprint of the item set
+    if os.path.exists(out) and not force:
+        if (emb_info(cfg) or {}).get("items_id") == items_id:
+            log(f"embedding exists and matches the current items, skip: {out}")
+            return out
+        log(f"embedding file is STALE (items changed since it was made) -> re-computing: {out}")
     mp = os.path.join(P["proc"], "items_meta.jsonl")
     if os.path.exists(mp):
         meta = {}
@@ -52,7 +55,7 @@ def embed_one(cfg, dev, bs, force=False):
     arr = np.zeros((len(items) + 1, emb.shape[1]), dtype=np.float32)
     arr[items.i.values] = emb
     np.save(out, arr)
-    info = {"tag": emb_tag(M), "model": M["name"], "dim": int(dim), "text_fields": M["text_fields"], "max_chars": M["max_chars"],
+    info = {"items_id": items_id, "tag": emb_tag(M), "model": M["name"], "dim": int(dim), "text_fields": M["text_fields"], "max_chars": M["max_chars"],
             "labels": M["labels"], "prefix": M["prefix"], "max_seq_length": int(model.max_seq_length), "normalize": M["normalize"],
             "n_items": len(items), **stats, "device": dev, "seconds": round(time.time() - t0, 1),
             "created": time.strftime("%Y-%m-%d %H:%M:%S"), "examples": [t[:300] for t in texts[:3]]}

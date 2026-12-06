@@ -10,7 +10,9 @@ def popularity(sp, cfg, dev):
 
 
 def content(sp, cfg, dev):
-    sem = F.normalize(torch.from_numpy(load_sem(cfg)).to(dev), dim=-1)
+    raw = load_sem(cfg)
+    assert raw.shape[0] == sp["n_items"] + 1, f"embeddings ({raw.shape[0]} rows) do not match the data ({sp['n_items'] + 1} items): re-run python -m src.data.embed"
+    sem = F.normalize(torch.from_numpy(raw).to(dev), dim=-1)
 
     def f(b):
         prof = F.normalize(sem[b["hist"]].sum(1), dim=-1)      # pad rows are zero

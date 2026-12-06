@@ -257,7 +257,16 @@ Flags: `--variant` (Part C of config.yaml) or `--model`; `--seed`; `--tag`; `--d
 A progress bar shows batches and live loss within each epoch.
 
 ### 7.2 What a run writes
-- `checkpoints/<profile>/<run>/best.pt` (best validation epoch) and `last.pt` (resume state).
+- `checkpoints/<profile>/<run>/best.pt` (best validation epoch), `last.pt` (resume state, every epoch) and **`model.pt`** (best weights + the resolved config + metrics in one self-describing file, written when the run ends). The run log prints the absolute path of every saved file (`checkpoint folder: ...`, `saved best model ...`, `MODEL SAVED: ...`). Folder = `paths.ckpt` of your profile (`checkpoints/cpu`, `checkpoints/gtx950`, ...; no profile: `checkpoints/`); debug runs end with `-debug`.
+- **Find / check / load saved models:**
+```bash
+python -m src.eval.list_runs [--profile cpu] [--find]     # every run, its files, sizes, dates; --find lists all .pt files anywhere in the project
+python -m src.models.checkpoint mamba_s1 --profile cpu    # verify a saved model loads, show family/variant/seed/best epoch/test NDCG
+```
+```python
+from src.models.checkpoint import load_trained
+model, cfg, sp, info = load_trained("mamba_s1", profile="cpu")      # model.score({"u": ..., "hist": ..., "cand": ...}) -> scores
+```
 - `results/<profile>/<run>.json`: test and validation metrics (overall + per segment), per-epoch history, seconds/epoch, full manifest. `<run>_test.npz`: per-user ranks for statistical tests.
 - `results/<profile>/logs/<run>.log` (every line timestamped) and `manifests/<run>.json`.
 
@@ -422,7 +431,8 @@ Chapters live in `thesis/0*.md` with `{{...}}` slots and `<!-- include: generate
 | a segment has very few test targets | change `segments.*` or `cold_item_frac`, re-run `split`; report limitation |
 | `sem_...npy not found` | create it: `python -m src.data.embed [--variants V] [--set ...]` (sweep does it for `afhe*`) |
 | CUDA out of memory | lower `train.batch_size`, raise `hw.accum_steps`, lower `data.max_seq_len`, `hw.grad_ckpt=true` |
-| run resumes from a wrong state or shape mismatch | delete `checkpoints/<profile>/<run>/` or use `--tag` |
+| no model file found | `python -m src.eval.list_runs --find` (folders depend on the profile; debug runs end with `-debug`); the run log prints the saved paths |
+| run resumes from a wrong state | stale checkpoints (data changed) are detected and training restarts with a warning; or delete the run folder / use `--tag` |
 | summary shows old/debug runs | debug runs carry `-debug` and are ignored; delete stale JSONs from older versions |
 | `--compare` / `--ci-diff` empty | both variants need runs with the same seeds (and `npz` files); for `--full` run `full_rank` for both with the same `--n_test` |
 | training loss falls, validation does not | graph branch memorising: raise `model.collab_dropout`, lower `lr`, check `n_neg` |
@@ -445,6 +455,7 @@ export AFHE_PROFILE=cpu                                  # or gtx950 / colab / q
 python -m src.config --variant afhe_LMG_adaptive         # show resolved config
 python -m src.data.preprocess && python -m src.data.split && python -m src.data.embed
 python -m src.train.run --variant mamba --seed 1 [--debug]
+python -m src.eval.list_runs --find                      # where are my saved models?
 python -m src.train.sweep --seeds 1 2 3
 python -m src.eval.full_rank --baseline popularity --mode sampled
 python -m src.eval.full_rank --variant afhe_LMG_adaptive --n_test 2000

@@ -15,6 +15,11 @@ def _git(*a):
         return None
 
 
+def data_id(sp):
+    """Short fingerprint of the processed data; detects checkpoints/embeddings that were made for different data."""
+    return hashlib.sha1(np.asarray(sp["counts"]).tobytes() + f"{sp['n_users']}-{sp['n_items']}".encode()).hexdigest()[:8]
+
+
 def collect(cfg, sp=None, run=None, extra=None):
     import torch
     cuda = torch.cuda.is_available()
@@ -33,6 +38,8 @@ def collect(cfg, sp=None, run=None, extra=None):
                      "items_per_segment": {n: int((seg[1:] == j).sum()) for j, n in enumerate(SEGS)},
                      "test_targets_per_segment": {n: int((tseg == j).sum()) for j, n in enumerate(SEGS)}}
     m["embedding"] = emb_info(cfg)
+    if sp is not None:
+        m["data_id"] = data_id(sp)
     m.update(extra or {})
     return m
 
