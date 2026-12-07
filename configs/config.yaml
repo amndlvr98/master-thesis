@@ -24,7 +24,6 @@ compute:
   device: auto            # auto | cpu | cuda
   threads: 0              # CPU threads for PyTorch (0 = default)
   gpu_mem_fraction: null  # cap on GPU memory (e.g. 0.8); null = none
-  amp: false              # fp16 mixed precision (CUDA only; keep false on old GPUs)
   accum_steps: 1          # gradient accumulation: effective batch = train.batch_size x accum_steps
 
 # ------------------------------------------------------------------------------------------------------
@@ -101,8 +100,12 @@ train:
   lambda_aux: 0.3         # weight of the auxiliary losses of each single branch
   lambda_entropy: 0.0     # gate entropy regulariser
   seeds: [1, 2, 3, 4, 5]  # final runs
+  variants: [popularity, gru4rec, sasrec, mamba4rec, lightgcn, content_only, concat_fusion, afhe, a1_count_gate, a2_no_cold_sim, a3_no_aux_loss,
+             a4_no_semantic, a5_no_graph, a6_id_only_seq, a7_repr_fusion, a8_fixed_weights, a9_rule_gate, a10_sasrec_encoder, a11_no_edge_dropout,
+             a12_no_text_quality, a13_df128]   # `python -m afhe train` trains all of them (ablations use AFHE's tuned hyper-parameters)
 tune:
   trials: 6               # random-search trials per model (same budget for every model, validation only)
+  models: [gru4rec, sasrec, mamba4rec, lightgcn, content_only, concat_fusion, a8_fixed_weights, a9_rule_gate, afhe]   # tuned individually
   space:                  # sampled values; a model only uses the keys that apply to it
     lr: [0.0003, 0.001, 0.003]
     weight_decay: [0.0, 0.00001]
@@ -162,8 +165,16 @@ profiles:
     protocol.segments.mid_max: 15
     embed.model: hash
     train.epochs: 2
-    train.seeds: [1, 2]
-    tune.trials: 1
+    train.seeds: [1]
+    train.batch_size: 64
+    train.n_neg: 20
+    model.d_f: 16
+    model.psi_dim: 4
+    model.gate_hidden: 16
+    model.mamba.layers: 1
+    eval.batch_users: 32
+    tune.trials: 2
+    tune.space.d_f: [16, 32]   # must not exceed the 64-dim hash embeddings
     stats.bootstrap: 200
   quick:                  # pipeline check on a small slice of the real data
     data.user_sample_pct: 1
@@ -185,7 +196,6 @@ profiles:
     tune.trials: 3
   colab:                  # free Colab GPU
     compute.device: cuda
-    compute.amp: true
     data.user_sample_pct: 8
     data.max_users: 20000
   main:                   # MODIFIER: thesis-scale settings (e.g. colab+main)

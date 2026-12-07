@@ -45,6 +45,7 @@ def _apply_variant(cfg, name, v):
     cfg["variant"], cfg["family"] = name, v["family"]
     for k, val in v.get("set", {}).items():
         _set(cfg, k, val)
+        cfg["pinned"].append(k)  # pinned options are never overridden by tuned hyper-parameters
 
 
 def load(path=CONFIG_PATH, profile=None, variant=None, sets=()):
@@ -55,7 +56,7 @@ def load(path=CONFIG_PATH, profile=None, variant=None, sets=()):
             raise KeyError(f"unknown profile '{name}'. Available: {sorted(profiles)}")
         for k, v in profiles[name].items():
             _set(cfg, k, v)
-    cfg["profile"], cfg["variant"], cfg["family"] = prof or "default", None, "afhe"
+    cfg["profile"], cfg["variant"], cfg["family"], cfg["pinned"] = prof or "default", None, "afhe", []
     base = copy.deepcopy(cfg)
     if variant:
         if variant not in variants:
@@ -66,13 +67,26 @@ def load(path=CONFIG_PATH, profile=None, variant=None, sets=()):
             raise ValueError(f"--set expects key=value, got '{s}'")
         k, val = s.split("=", 1)
         _set(cfg, k, yaml.safe_load(val))
+        cfg["pinned"].append(k)
     cfg = _wrap(cfg)
     validate(cfg)
+    listed = {"train.variants": cfg.train.variants, "tune.models": cfg.tune.models, "analysis.ablations": cfg.analysis.ablations,
+              "stats.best_baseline_from": cfg.stats.best_baseline_from}
+    for where, names in listed.items():
+        assert all(n in variants for n in names), f"{where} names unknown variants: {[n for n in names if n not in variants]}"
     for name, v in variants.items():  # every variant must be valid, so typos surface immediately
         c = copy.deepcopy(base)
         _apply_variant(c, name, v)
         validate(_wrap(c))
     return cfg
+
+
+def from_json(blob):
+    return _wrap(json.loads(blob))
+
+
+def clone(cfg):
+    return from_json(json.dumps(cfg))
 
 
 def validate(cfg):
@@ -92,9 +106,11 @@ def validate(cfg):
     assert m.fusion in ("score", "representation"), f"model.fusion={m.fusion!r}"
     assert m.branches and set(m.branches) <= {"L", "M", "G"}, f"model.branches={m.branches!r} must be a subset of L, M, G"
     assert 0 <= m.weight_floor < 1 / len(m.branches), "model.weight_floor must be in [0, 1/#branches)"
+    assert m.d_f % m.sasrec.heads == 0, "model.d_f must be divisible by model.sasrec.heads"
     assert t.epochs >= 1 and t.batch_size >= 1 and 0 <= t.neg_uniform_mix <= 1, "train.epochs / batch_size / neg_uniform_mix invalid"
     assert all(0 <= t[k] < 1 for k in ("p_cold", "p_hist", "edge_dropout")), "train.p_cold / p_hist / edge_dropout must be in [0,1)"
     assert cfg.compute.device in ("auto", "cpu", "cuda") and cfg.compute.accum_steps >= 1, "compute.device / accum_steps invalid"
+    assert cfg.tune.trials >= 1 and cfg.eval.batch_users >= 1, "tune.trials / eval.batch_users must be >= 1"
     assert cfg.eval.ks and cfg.stats.bootstrap >= 100 and 0 < cfg.stats.alpha < 1 and cfg.stats.delta_rel > 0, "eval / stats settings invalid"
 
 

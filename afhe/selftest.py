@@ -48,12 +48,39 @@ def check(db, cfg):
     return n, p
 
 
+VARIANTS = ["popularity", "gru4rec", "sasrec", "mamba4rec", "lightgcn", "content_only", "concat_fusion", "afhe", "a1_count_gate",
+            "a4_no_semantic", "a5_no_graph", "a7_repr_fusion", "a8_fixed_weights", "a9_rule_gate"]
+
+
+def models(db, cfg, sets):
+    """Stages 4-5: tune AFHE (2 trials), train one run of every model family/fusion variant, check storage and restore."""
+    from . import s5_train as S
+    from .data import load_data
+    cfg_of, data, quiet = (lambda v: C.load(profile="selftest", variant=v, sets=sets)), load_data(db, cfg), (lambda s: Logger(db, s, quiet=True))
+    t0 = time.time()
+    S.tune(cfg, cfg_of, db, quiet("tune"), data, ["afhe"])
+    S.train(cfg, cfg_of, db, quiet("train"), data, VARIANTS, cfg.train.seeds)
+    rows = db.all("SELECT variant, val_warm, val_cold, n_params, best_epoch FROM runs WHERE kind='final' ORDER BY id")
+    assert {r["variant"] for r in rows} == set(VARIANTS), "a variant has no final run"
+    assert all(np.isfinite(r["val_warm"]) and np.isfinite(r["val_cold"]) for r in rows), "non-finite validation score"
+    assert db.scalar("SELECT COUNT(*) FROM models") == sum(1 for r in rows if r["n_params"]), "stored model weights missing"
+    for v in ("afhe", "a7_repr_fusion"):  # a stored model must reproduce its validation score
+        rid = db.scalar("SELECT id FROM runs WHERE variant=? AND kind='final'", (v,))
+        model, c = S.restore(db, rid, data)
+        got, want = S._val(model, data, c, "cpu")["warm"], db.scalar("SELECT val_warm FROM runs WHERE id=?", (rid,))
+        assert abs(got - want) < 1e-6, f"{v}: restored model differs from the trained one ({got} vs {want})"
+    for r in rows:
+        print(f"  {r['variant']:17s} params {r['n_params']:>7,}  best epoch {r['best_epoch']}  val NDCG@10 warm {r['val_warm']:.4f} cold {r['val_cold']:.4f}")
+    print(f"  models trained and restored in {time.time() - t0:.0f}s")
+
+
 def run():
     tmp = tempfile.mkdtemp(prefix="afhe_selftest_")
     try:
         t0 = time.time()
         make_raw(os.path.join(tmp, "raw"))
-        cfg = C.load(profile="selftest", sets=[f"paths.raw={tmp}/raw", f"paths.cache={tmp}/cache", f"paths.db_dir={tmp}/results"])
+        sets = [f"paths.raw={tmp}/raw", f"paths.cache={tmp}/cache", f"paths.db_dir={tmp}/results"]
+        cfg = C.load(profile="selftest", sets=sets)
         db = Db(db_path(cfg))
         db.save_config(cfg)
         for name, mod in (("data", s1_data), ("protocol", s2_protocol), ("embed", s3_embed)):
@@ -61,8 +88,13 @@ def run():
         n, p = check(db, cfg)
         s3_embed.run(cfg, db, Logger(db, "embed"))                      # must be skipped (idempotent)
         assert db.stage_done("embed", db.stage_get("embed")["input_hash"]), "stage status lost"
+        try:
+            import torch  # noqa: F401
+            models(db, cfg, sets)
+        except ImportError:
+            print("  torch not installed: model checks skipped")
         print(f"\nSELFTEST OK ({time.time() - t0:.1f}s): {n} items, {p.n_users} users, train {len(p.train)} / val {len(p.val)} / test {len(p.test)}, "
-              f"{db.scalar('SELECT COUNT(*) FROM log')} log lines in the database")
+              f"{db.scalar('SELECT COUNT(*) FROM log')} log lines, {db.scalar('SELECT COUNT(*) FROM runs')} runs in the database")
     except AssertionError as e:
         print(f"\nSELFTEST FAILED: {e}")
         sys.exit(1)

@@ -4,7 +4,7 @@ import hashlib, io, json, os, sqlite3, time
 from contextlib import contextmanager
 import numpy as np
 
-STAGE_ORDER = ("data", "protocol", "embed", "train", "eval", "stats", "analyze")  # a finished stage makes later ones stale
+STAGE_ORDER = ("data", "protocol", "embed", "tune", "train", "eval", "stats", "analyze")  # a finished stage makes later ones stale
 
 MIGRATIONS = [
     """
@@ -17,6 +17,16 @@ MIGRATIONS = [
     CREATE TABLE interactions(user INTEGER, item INTEGER, ts INTEGER, PRIMARY KEY(user, item));
     CREATE INDEX ix_interactions_user ON interactions(user, ts);
     CREATE TABLE embeddings(tag TEXT PRIMARY KEY, model TEXT, dim INTEGER, items_hash TEXT, created TEXT, info TEXT, data BLOB);
+    """,
+    """
+    CREATE TABLE runs(id INTEGER PRIMARY KEY, name TEXT, variant TEXT, family TEXT, kind TEXT, seed INTEGER, trial INTEGER, config_id INTEGER,
+                      hp TEXT, key TEXT, data_id TEXT, status TEXT, finished TEXT, seconds REAL, best_epoch INTEGER,
+                      val_warm REAL, val_cold REAL, n_params INTEGER);
+    CREATE INDEX ix_runs_key ON runs(key);
+    CREATE INDEX ix_runs_variant ON runs(variant, kind, seed);
+    CREATE TABLE epochs(run_id INTEGER, epoch INTEGER, loss REAL, val_warm REAL, val_cold REAL, seconds REAL, PRIMARY KEY(run_id, epoch));
+    CREATE TABLE models(run_id INTEGER PRIMARY KEY, bytes INTEGER, data BLOB);
+    CREATE TABLE best_hp(variant TEXT PRIMARY KEY, hp TEXT, objective REAL, trials INTEGER, data_id TEXT);
     """,
 ]
 

@@ -42,7 +42,7 @@ def _st_encoder(cfg, device):
     m.tokenizer.model_max_length = 10 ** 6  # we only count tokens here
     encode = lambda texts: m.encode(texts, batch_size=cfg.embed.batch_size, show_progress_bar=True, convert_to_numpy=True,
                                     normalize_embeddings=cfg.embed.normalize).astype(np.float32)
-    return encode, lambda texts: [len(x) for x in m.tokenizer(texts, add_special_tokens=True)["input_ids"]], m.get_sentence_embedding_dimension(), int(m.max_seq_length)
+    return encode, lambda texts: [len(x) for x in m.tokenizer(texts, add_special_tokens=True)["input_ids"]], (getattr(m, 'get_embedding_dimension', None) or m.get_sentence_embedding_dimension)(), int(m.max_seq_length)
 
 
 def load_embeddings(db, cfg):

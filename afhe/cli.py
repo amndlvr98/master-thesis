@@ -7,14 +7,17 @@ from .log import Logger
 
 STAGES = {"data": s1_data, "protocol": s2_protocol, "embed": s3_embed}
 COMMANDS = {"data": "stage 1: raw reviews -> filtered interactions, items, item text", "protocol": "stage 2: split, cold items, segments",
-            "embed": "stage 3: frozen text embeddings", "prepare": "stages 1-3", "status": "what is done / stale",
+            "embed": "stage 3: frozen text embeddings", "prepare": "stages 1-3", "tune": "stage 5: equal-budget hyper-parameter search (validation)",
+            "train": "stage 5: final runs (variants x seeds), weights stored in the database", "status": "what is done / stale",
             "config": "show the resolved configuration", "doctor": "check the environment", "selftest": "end-to-end check on synthetic data"}
 
 
 def _stage_line(name, info):
     f = {"data": lambda i: f"users={i['final']['users']:,} items={i['final']['items']:,} interactions={i['final']['interactions']:,}",
          "protocol": lambda i: f"train={i['train_users']:,} val={i['val_instances']:,} test={i['test_instances']:,} sparse test {i['sparse_test_pct']}%",
-         "embed": lambda i: f"{i['model']} dim={i['dim']} truncated {i['truncated_pct']}%"}.get(name)
+         "embed": lambda i: f"{i['model']} dim={i['dim']} truncated {i['truncated_pct']}%",
+         "tune": lambda i: f"{len(i['models'])} models tuned: " + ", ".join(f"{k} {v['objective']}" for k, v in list(i['models'].items())[:4]) + " ...",
+         "train": lambda i: f"{i['runs']} final runs for {len(i['variants'])} variants"}.get(name)
     try:
         return f(info) if f else ""
     except KeyError:
@@ -35,6 +38,27 @@ def cmd_config(cfg):
             cur = k.split(".")[0]
             print(f"\n[{cur}]")
         print(f"  {k} = {v}")
+
+
+def cmd_models(args, cfg, db):
+    """Stage 5: tune / train. `--variant X` restricts the run to one variant."""
+    from . import s5_train
+    from .data import load_data
+    log, cfg_of = Logger(db, args.cmd), lambda v: C.load(args.config, args.profile, v, args.set)
+    t0, full = time.time(), args.variant is None
+    names = [args.variant] if args.variant else (cfg.tune.models if args.cmd == "tune" else cfg.train.variants)
+    try:
+        data = load_data(db, cfg)
+        if args.cmd == "tune":
+            info = {"models": s5_train.tune(cfg, cfg_of, db, log, data, names)}
+        else:
+            s5_train.train(cfg, cfg_of, db, log, data, names, cfg.train.seeds)
+            info = {"runs": db.scalar("SELECT COUNT(*) FROM runs WHERE kind='final' AND status='done' AND data_id=?", (data.id,)), "variants": names}
+    except (AssertionError, FileNotFoundError, KeyError) as e:
+        log.error(str(e))
+        sys.exit(1)
+    if full:
+        db.stage_finish(args.cmd, C.fingerprint(cfg, "model", "train", "tune", extra=data.id), time.time() - t0, info)
 
 
 def cmd_doctor(args):
@@ -79,7 +103,7 @@ def main(argv=None):
         from .selftest import run as selftest
         return selftest()
     try:
-        cfg = C.load(args.config, args.profile, args.variant, args.set)
+        cfg = C.load(args.config, args.profile, None if args.cmd in ("tune", "train") else args.variant, args.set)
     except (KeyError, ValueError, AssertionError) as e:
         sys.exit(f"config error: {e}")
     if args.cmd == "config":
@@ -91,6 +115,8 @@ def main(argv=None):
     try:
         if args.cmd == "status":
             return cmd_status(cfg, db)
+        if args.cmd in ("tune", "train"):
+            return cmd_models(args, cfg, db)
         for name in (["data", "protocol", "embed"] if args.cmd == "prepare" else [args.cmd]):
             log = Logger(db, name)
             try:

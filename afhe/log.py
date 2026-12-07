@@ -11,14 +11,15 @@ def _echo(line):
 
 
 class Logger:
-    def __init__(self, db=None, stage="-", run_id=None):
-        self.db, self.stage, self.run_id = db, stage, run_id
+    def __init__(self, db=None, stage="-", run_id=None, quiet=False):
+        self.db, self.stage, self.run_id, self.quiet = db, stage, run_id, quiet
 
     def child(self, stage=None, run_id=None):
-        return Logger(self.db, stage or self.stage, self.run_id if run_id is None else run_id)
+        return Logger(self.db, stage or self.stage, self.run_id if run_id is None else run_id, self.quiet)
 
     def _emit(self, level, msg):
-        _echo(f"{time.strftime('%H:%M:%S')} [{self.stage}] {'' if level == 'INFO' else level + ': '}{msg}")
+        if not self.quiet:
+            _echo(f"{time.strftime('%H:%M:%S')} [{self.stage}] {'' if level == 'INFO' else level + ': '}{msg}")
         if self.db is not None:
             self.db.run("INSERT INTO log(ts, stage, level, msg, run_id) VALUES (?,?,?,?,?)",
                         (time.strftime("%Y-%m-%d %H:%M:%S"), self.stage, level, msg, self.run_id))
