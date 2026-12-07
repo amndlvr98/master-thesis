@@ -1,360 +1,223 @@
 # ======================================================================================================
-#  AFHE-Rec  |  THE ONE CONFIGURATION FILE
-#  Adaptive Fusion of Heterogeneous Evidence for sequential recommendation (master thesis)
+#  AFHE-Rec  |  THE ONE CONFIGURATION FILE            (specification: docs/PROPOSAL.md)
 # ======================================================================================================
+#  Pipeline, one command per stage:   data -> protocol -> embed -> tune -> train -> eval -> stats -> analyze -> report
+#  Everything is stored in ONE database per profile:  results/<profile>/afhe.db   (data, config snapshots, logs, runs, metrics, models)
 #
-#  HOW THIS FILE IS ORGANISED
-#    PART A  base settings, in the ORDER THE PROJECT RUNS (stage 0 ... stage 10), each tied to a thesis chapter
-#    PART B  profiles : presets for a machine / data size   (cpu, gtx950, colab, quick, full)
-#    PART C  variants : named experiments = the rows of the ablation matrix (mamba, afhe_LMG_adaptive, ...)
+#  PART A  stage settings (this order = the order the project runs; each block names its thesis section)
+#  PART B  profiles   machine / data-size presets, e.g. --profile cpu      (combine with +:  colab+main)
+#  PART C  variants   baselines and ablations A0-A13, e.g. --variant a1_count_gate
 #
-#  PRECEDENCE (later wins)
-#    Part A  <  profile  <  variant  <  --set key=value on the command line
-#      --profile NAME[+NAME2]   or   export AFHE_PROFILE=NAME     use the SAME profile for every step of one experiment line
-#      --variant NAME           train / evaluation scripts
-#      --set a.b=value          e.g.  --set train.lr=0.0005 "plm.text_fields=[title,description]"   (quote lists in Git Bash)
-#
-#  LOOK AT THE RESULT
-#      python -m src.config [--profile P] [--variant V] [--set ...]      resolved configuration, grouped by stage
-#      python -m src.config --list                                       all stages, profiles and variants
-#    Every run also stores its resolved config (manifest + result JSON); the ablation matrix shows what differs between variants.
-#
-#  STAGE MAP   (pipeline order  ->  thesis chapter  ->  command that reads the block)
-#     0  seed .............. reproducibility ........................ all
-#     1  paths ............. where files live ....................... all
-#     2  hw ................ compute: cpu / gpu / amp / memory ....... embed, train, eval
-#     3  data .............. Ch 4.1 data, Ch 4.2 protocol ............ preprocess, split, loaders
-#     4  segments .......... Ch 4.2 item-frequency groups ........... split, metrics
-#     5  plm ............... Ch 3.2 semantic evidence (L) ............ embed
-#     6  model ............. Ch 3.2-3.5 architecture ................ train, eval
-#     7  train ............. Ch 3.6 / 4.5 optimisation .............. train.run
-#     8  eval .............. Ch 4.3 metrics and protocol ............ train.run, eval.full_rank
-#     9  experiments ....... Ch 4.4 which runs to execute ........... train.sweep, eval.efficiency
-#    10  report ............ Ch 4.6 statistics, Ch 5 results ........ eval.report, eval.final_report
-#
-#  "RE-RUN" NOTES: each block says from which step you must redo the pipeline after changing it
-#     preprocess -> split -> embed -> train -> evaluate/report   (changing an early stage invalidates everything after it)
+#  Precedence (later wins):  Part A < profile < variant < --set section.option=value      (quote lists: --set "model.branches=[M,G]")
+#  Show the resolved config:  python -m afhe config [--profile P] [--variant V]
+#  Changing a stage's settings makes that stage and all later stages stale; `python -m afhe status` shows what to re-run.
 # ======================================================================================================
 
+seed: 42                  # base seed: protocol (which items are cold), user shuffling. Training seeds are train.seeds.
 
-# ======================================================================================================
-#  PART A  -  BASE SETTINGS
-# ======================================================================================================
-
-# ------------------------------------------------------------------------------------------------------
-# STAGE 0  |  RUN IDENTITY AND REPRODUCIBILITY                       (all steps)
-# ------------------------------------------------------------------------------------------------------
-# Base random seed. It decides WHICH items are held out as cold items (split), the order in which users are
-# shuffled when the data is shrunk to data.max_users (preprocess), and the default seed of runs.
-# Training runs override it with --seed (the list of seeds used for the final results is eval.seeds, stage 8).
-# Changing it changes the cold-item set  ->  re-run: split -> train -> evaluate.
-seed: 42
-
-
-# ------------------------------------------------------------------------------------------------------
-# STAGE 1  |  PATHS                                                  (all steps)
-# ------------------------------------------------------------------------------------------------------
-# Profiles (Part B) give every machine its own proc/results/ckpt folders so runs never overwrite each other.
-# Paths starting with /content/drive/MyDrive/afhe are Google Drive paths on Colab; everywhere else they are
-# mapped automatically to ./drive_afhe/... so the same profile works locally and on Colab.
 paths:
-  raw: data/raw          # INPUT  downloaded Amazon files: Electronics.jsonl[.gz] and meta_Electronics.jsonl[.gz]
-  proc: data/proc        # OUTPUT preprocess/split/embed: interactions.csv, items.csv, items_meta.jsonl, split.pkl, sem_<tag>.npy/.json
-  ckpt: checkpoints      # OUTPUT training: <ckpt>/<run>/best.pt (best validation epoch) and last.pt (resume state)
-  results: results       # OUTPUT everything else: <run>.json, logs/, manifests/, CSV/PNG tables, REPORT.md
+  raw: data/raw           # input: Electronics.jsonl[.gz] and meta_Electronics.jsonl[.gz]
+  cache: data/cache       # disposable cache of the sampled raw reviews (the raw file takes minutes to read)
+  db_dir: results         # database: <db_dir>/<profile>/afhe.db
 
-
-# ------------------------------------------------------------------------------------------------------
-# STAGE 2  |  COMPUTE ENVIRONMENT                                    (embed, train, evaluate)
-# ------------------------------------------------------------------------------------------------------
-# Does NOT change what is computed, only where and how fast/memory-hungry. Typical values come from a profile.
-# Re-run: nothing (results stay comparable), except that amp=true can change numbers slightly.
-hw:
-  device: auto           # auto = GPU if PyTorch can see one, else CPU | cpu | cuda (falls back to CPU with a warning if no CUDA)
-  threads: 0             # CPU threads for PyTorch; 0 = PyTorch default (all cores)
-  gpu_mem_fraction: null # cap on GPU memory as a fraction of the card (0.75 keeps room for the desktop); null = no cap
-  amp: false             # fp16 mixed precision on CUDA. Keep false on old cards (GTX 950 = Maxwell, no fast fp16). The Mamba scan and
-                         # the LightGCN sparse multiply always stay in fp32.
-  accum_steps: 1         # gradient accumulation: effective batch = train.batch_size x accum_steps (use when memory forces small batches)
-  grad_ckpt: false       # recompute Mamba activations in the backward pass: less GPU memory, ~30% slower
-  eval_batch_size: 512   # users per batch when evaluating (only affects speed/memory)
-
+compute:
+  device: auto            # auto | cpu | cuda
+  threads: 0              # CPU threads for PyTorch (0 = default)
+  gpu_mem_fraction: null  # cap on GPU memory (e.g. 0.8); null = none
+  amp: false              # fp16 mixed precision (CUDA only; keep false on old GPUs)
+  accum_steps: 1          # gradient accumulation: effective batch = train.batch_size x accum_steps
 
 # ------------------------------------------------------------------------------------------------------
-# STAGE 3  |  DATA AND EVALUATION PROTOCOL                           (Ch 4.1 data, Ch 4.2 protocol)
-#             commands: preprocess (3a), split + loaders (3b)
+# STAGE 1  data      (thesis 6.1, 6.5)      python -m afhe data
 # ------------------------------------------------------------------------------------------------------
 data:
-  # ---- 3a. Acquisition and preprocessing (python -m src.data.preprocess) --------------------------------
-  # Re-run when changed: preprocess -> split -> embed -> train -> evaluate.
-  category: Electronics  # Amazon category; the raw file names must contain it (Electronics.jsonl.gz, meta_Electronics.jsonl.gz)
-  kcore: 5               # keep only users AND items with >= kcore interactions (standard 5-core filter; applied after every sampling step)
-  user_sample_pct: 100   # percent of users read from the raw review file, chosen by a hash of the user id (random but reproducible,
-                         # low memory). Lower = faster/smaller. If too few users survive the k-core, RAISE this.
-                         # The sample is cached in data/cache/ so changing max_users later does not re-read the 6.5 GB file.
-  max_users: 50000       # upper bound on users after the k-core (null = no bound). Found by searching the number of raw users so the
-                         # k-core stays valid; you may get slightly fewer. Prints a warning if fewer than this are available.
-  max_lines: null        # read only the first N review lines (null = all). For quick tests only; the file prefix is NOT a random sample.
-
-  # ---- 3b. Sequences and split protocol (python -m src.data.split, loaders) ----------------------------
-  # Re-run when changed: split -> train -> evaluate.
-  max_seq_len: 50        # history length fed to the sequence models (older items are cut). Larger = slower/more memory.
-  cold_item_frac: 0.05   # share of items held out ENTIRELY from training (removed from all histories and the graph) to simulate
-                         # brand-new items; they appear only as targets / negatives in validation and test.
-
+  category: Electronics
+  kcore: 5                # keep users and items with >= kcore interactions (applied after every sampling step)
+  user_sample_pct: 100    # % of users read from the raw file (hash based, reproducible). Raise it if too few users survive the k-core.
+  max_users: null         # upper bound on users after the k-core (null = none); searched so the k-core stays valid
+  max_lines: null         # read only the first N review lines (tests only; a file prefix is not a random sample)
+  text_fields: [title, brand, categories, description]   # item text template (6.5); allowed: title, brand, categories, description
+  max_chars: {title: 300, brand: 100, categories: 200, description: 600}   # per-field character caps
 
 # ------------------------------------------------------------------------------------------------------
-# STAGE 4  |  ITEM SEGMENTS                                          (Ch 4.2; split, metrics, reports)
+# STAGE 2  protocol  (thesis 6.2-6.4)       python -m afhe protocol
 # ------------------------------------------------------------------------------------------------------
-# Items are grouped by their number of TRAINING interactions n. Every metric is reported per segment of the target item.
-#   cold: n = 0 (never seen in training)   few: 1..few_max   tail: ..tail_max   mid: ..mid_max   head: > mid_max
-# Check the test-target counts per segment printed by split (aim for a few hundred in few and cold).
-# Re-run when changed: split -> train -> evaluate (embeddings unaffected).
-segments:
-  few_max: 5
-  tail_max: 20
-  mid_max: 100
-
+protocol:
+  max_seq_len: 50         # history length given to the models
+  cold_frac: 0.05         # test-cold items: removed from training, appear as test targets (and in test histories, text only)
+  val_cold_frac: 0.02     # validation-cold items (disjoint from test-cold): used to tune cold-start settings on validation
+  segments: {few_max: 5, tail_max: 20, mid_max: 100}   # by TRAINING count n: cold n=0 | few <= few_max | tail <= tail_max | mid <= mid_max | head above
 
 # ------------------------------------------------------------------------------------------------------
-# STAGE 5  |  SEMANTIC EVIDENCE: ITEM TEXT AND SENTENCE-TRANSFORMER  (Ch 3.2 stream L; python -m src.data.embed)
+# STAGE 3  embed     (thesis 7.3)           python -m afhe embed
 # ------------------------------------------------------------------------------------------------------
-# A frozen sentence-transformer turns each item's text into a vector (offline, once). The embedding file name encodes
-# the model + text settings, so several choices coexist and each variant picks its own automatically.
-# Re-run when changed: embed -> train (only the models that use semantic evidence: afhe*, content baseline).
-plm:
-  name: sentence-transformers/all-MiniLM-L6-v2   # any sentence-transformers model (e.g. sentence-transformers/all-mpnet-base-v2,
-                                                 # BAAI/bge-small-en-v1.5). The embedding dimension is detected automatically.
-  text_fields: [title, categories, store]        # which item fields form the text, in this order, joined by " | ".
-                                                 # allowed: title, categories, store, main_category, features, description, details
-                                                 # (ratings and "bought together" are deliberately not offered: they leak held-out data)
-  max_chars:                                     # per-field character caps applied before tokenisation
-    default: 300                                 #   cap for every field not listed below
-    features: 600
-    description: 600
-    details: 300
-  labels: false          # true writes "title: ... | store: ..." (field names in the text) instead of plain values
-  prefix: ""             # string put in front of every text, for models that need one (e.g. "passage: " for e5 models)
-  max_seq_length: 128    # token limit of the encoder (clipped to the model's own maximum). embed logs how many texts are truncated.
-  batch_size: 128        # texts per encoding batch (speed/memory only)
-  normalize: false       # true = L2-normalise the output vectors
-  tag: null              # null = automatic file name from the settings above; set a string to force a name
-
+embed:
+  model: sentence-transformers/all-MiniLM-L6-v2   # frozen text encoder; "hash" = offline test encoder (no download)
+  max_seq_length: 128     # token limit (clipped to the model's maximum); the stage logs how many texts are truncated
+  batch_size: 128
+  normalize: false
+  prefix: ""              # text prefix some models need (e.g. "passage: ")
+  hash_dim: 64            # dimension of the offline "hash" encoder
 
 # ------------------------------------------------------------------------------------------------------
-# STAGE 6  |  MODEL ARCHITECTURE                                     (Ch 3.2-3.5; train, evaluate)
+# STAGE 4  model     (thesis 7.3-7.8)       used by tune / train
 # ------------------------------------------------------------------------------------------------------
-# One mapping, grouped by architecture block. Re-run when changed: train -> evaluate (data and embeddings unaffected).
-#
-#   semantic L  --P_L-->\
-#   sequence M  --P_M-->  unit-norm --> gate(g_L,g_M,g_G ; availability features) --> weighted sum --> scorer --> score(u,i)
-#   graph    G  --P_G-->/
+#   text t_i --PCA/W--> s_L = tau_L <p_u, t_i>        user via adapter of the sequence state h_u
+#   history  --Mamba--> s_M = tau_M <h_u, e_i> * m_i   ID embedding available only for warm items (mask m_i)
+#   graph    --LightGCN-> s_G = tau_G <g_u, g_i> * m_i
+#   gate g(u,i) = softmax(MLP[c_ui, sg(s_L), sg(s_M), sg(s_G), psi_i, psi_u]) with weight floor;   score = sum_k g_k s_k
 model:
-  # ---- 6a. Shared sizes -----------------------------------------------------------------------------------
-  emb_dim: 64            # width of ID embeddings and of the Mamba / LightGCN / SASRec outputs
-  d_f: 64                # width of the shared fusion space the three streams are projected into (P_L, P_M, P_G)
-  dropout: 0.2           # dropout in the sequence encoders and the scorer
-
-  # ---- 6b. Sequential evidence M: Mamba encoder (pure PyTorch) ---------------------------------------------
-  mamba_layers: 2        # stacked Mamba blocks
-  d_state: 16            # SSM state size per channel
-  d_conv: 4              # width of the causal depthwise convolution inside a block
-  expand: 2              # inner width = expand x emb_dim
-
-  # ---- 6c. Baseline sequence model: SASRec -------------------------------------------------------------------
-  sas_layers: 2          # transformer layers
-  heads: 2               # attention heads
-
-  # ---- 6d. Collaborative evidence G: LightGCN on the training graph ---------------------------------------
-  gcn_layers: 3          # propagation layers
-  collab_dropout: 0.3    # TRAINING ONLY: per step, this fraction of items is treated as cold (graph evidence hidden, I_cold=1) so the
-                         # gate learns to rely on L/M when graph evidence is missing. 0 = off. Higher = more visibility for new items,
-                         # possibly lower accuracy (see variants afhe_cdrop*).
-
-  # ---- 6e. Semantic stream switch --------------------------------------------------------------------------
-  sem_in_seq: false      # true = also add the semantic embedding of each HISTORY item to its ID embedding before the Mamba encoder
-
-  # ---- 6f. Adaptive gate ----------------------------------------------------------------------------------------
-  gate_hidden: 64        # hidden width of the gate MLP
-  gate_feats: true       # true = gate also sees availability features c = [log(1+n_i), log(1+n_u), len/L, I_cold]; false = ablation
-
-  # ---- 6g. Fusion and scoring ----------------------------------------------------------------------------------
-  use: [L, M, G]         # evidence streams switched on: any non-empty subset of L (semantic), M (sequential), G (collaborative)
-  fusion: adaptive       # adaptive = per-candidate gate | fixed = learned GLOBAL weights (same for every candidate) | equal = 1/3 each
-  pair_term: true        # true = scorer input is [z_F || z_M*z_L] (user-item matching term; deviation from the proposal, see docs/PROJECT.md)
-                         # false = literal MLP_s(z_F) of the proposal (variant afhe_literal)
-
+  d_f: 64                 # shared dimension of all branch embeddings
+  dropout: 0.2
+  encoder: mamba          # sequence encoder: mamba | sasrec | gru
+  seq_input: id_text      # sequence input per item: id_text (m_j*e_j + text) | id (ID only) | text (text only, no ID)
+  branches: [L, M, G]     # evidence branches used: any non-empty subset of L (semantic), M (sequential), G (collaborative)
+  gate: content           # content (counts + scores + content summaries) | count (counts only) | rule (g_L = sigmoid(a - b log(1+n_i))) | fixed (learned global weights) | equal
+  fusion: score           # score (sum of gated branch scores) | representation (gate over branch vectors, one scorer)
+  text_quality: true      # include q_i = log(1 + #tokens of item text) in the availability features
+  weight_floor: 0.0       # minimum gate weight per branch (gate weights sum to 1)
+  psi_dim: 16             # size of the content summaries psi_i, psi_u fed to the gate
+  gate_hidden: 64
+  gcn_layers: 3           # LightGCN propagation layers
+  mamba: {layers: 2, d_state: 16, d_conv: 4, expand: 2}
+  sasrec: {layers: 2, heads: 2}
+  gru: {layers: 1}
 
 # ------------------------------------------------------------------------------------------------------
-# STAGE 7  |  TRAINING                                               (Ch 3.6 / 4.5; python -m src.train.run)
+# STAGE 5  train / tune   (thesis 7.9, appendix B)     python -m afhe tune | train
 # ------------------------------------------------------------------------------------------------------
-# One training instance = (user history prefix, next item). Loss = cross-entropy over [positive + n_neg negatives].
-# Re-run when changed: train -> evaluate.
 train:
-  epochs: 50             # maximum epochs (early stopping usually ends sooner)
-  batch_size: 256        # instances per optimiser micro-batch (memory!). Effective batch = batch_size x hw.accum_steps
-  lr: 0.001              # Adam learning rate
-  weight_decay: 0.0      # Adam L2 penalty
-  clip: 5.0              # gradient-norm clipping
-  n_neg: 100             # negatives per positive during training
-  neg_mode: stratified   # stratified = pick a segment (head/mid/tail/few) uniformly, then an item inside it (gives sparse items gradient)
-                         # uniform = uniform over all non-cold items
-  patience: 5            # stop after this many evaluations without validation-NDCG improvement; best epoch is restored
-  eval_every: 1          # validate every N epochs
-
+  epochs: 40
+  batch_size: 256
+  lr: 0.001
+  weight_decay: 0.0
+  clip: 5.0               # gradient-norm clipping
+  patience: 5             # early stopping on warm-validation NDCG@10
+  n_neg: 100              # negatives per positive
+  neg_uniform_mix: 0.5    # share of uniform negatives; the rest is stratified over popularity segments
+  p_cold: 0.2             # simulated cold start: probability an item's ID/graph evidence is masked for a training step
+  p_hist: 0.1             # probability a history item's ID embedding is masked
+  edge_dropout: 0.2       # LightGCN edge dropout
+  lambda_aux: 0.3         # weight of the auxiliary losses of each single branch
+  lambda_entropy: 0.0     # gate entropy regulariser
+  seeds: [1, 2, 3, 4, 5]  # final runs
+tune:
+  trials: 6               # random-search trials per model (same budget for every model, validation only)
+  space:                  # sampled values; a model only uses the keys that apply to it
+    lr: [0.0003, 0.001, 0.003]
+    weight_decay: [0.0, 0.00001]
+    dropout: [0.1, 0.2, 0.3]
+    d_f: [64, 128]
+    p_cold: [0.1, 0.2, 0.3]
+    edge_dropout: [0.1, 0.2, 0.3]
+    lambda_aux: [0.1, 0.3, 1.0]
+    lambda_entropy: [0.0, 0.01, 0.05]
+    weight_floor: [0.0, 0.02]
 
 # ------------------------------------------------------------------------------------------------------
-# STAGE 8  |  EVALUATION PROTOCOL AND METRICS                        (Ch 4.3; train.run, eval.full_rank)
+# STAGE 6  eval      (thesis 7.12-7.13)     python -m afhe eval         full ranking over ALL items (history excluded), never sampled
 # ------------------------------------------------------------------------------------------------------
-# Metrics (always overall AND per target segment): NDCG@k, HR@k (= Recall@k with one target), MRR@k, plus visibility metrics
-# ARP@k, Coverage@k, Gini@k and the share of tail/few/cold items among recommended items.
-# Re-run when changed: evaluate/report only (k and n_neg_eval change the numbers, so re-evaluate ALL models).
 eval:
-  k: 10                  # cut-off of every @k metric
-  n_neg_eval: 100        # SAMPLED protocol: the true item competes with this many sampled negatives (identical for all models of a seed)
-  seeds: [1, 2, 3]       # seeds of the final results (sweep default; tests are done within a seed)
-  # ---- full-catalog ranking (python -m src.eval.full_rank; every item is a candidate, history excluded) ------
-  full_n_test: 2000      # test users scored in full ranking (null = all; the same users for every model). Expensive: 500 on CPU
-  full_batch_size: 16    # users per batch in full ranking (memory: batch x n_items x d_f)
-  full_user_seed: 123    # seed of the user subset (fixed so all models and seeds share the same users)
-
+  ks: [10, 20]            # cut-offs of NDCG / Recall (MRR is overall)
+  batch_users: 64         # users scored per batch (memory: batch x n_items)
+  n_test_users: null      # null = all test users
 
 # ------------------------------------------------------------------------------------------------------
-# STAGE 9  |  EXPERIMENT PLAN                                        (Ch 4.4; train.sweep, eval.efficiency)
+# STAGE 7  stats     (thesis 7.14)          python -m afhe stats
 # ------------------------------------------------------------------------------------------------------
-# WHICH runs are executed by default. The variants themselves are defined in Part C; seeds are eval.seeds (stage 8).
-experiments:
-  sweep_variants: [sasrec, mamba, lightgcn, afhe_LM_fixed, afhe_LM_adaptive, afhe_LMG_fixed, afhe_LMG_adaptive]   # python -m src.train.sweep
-  efficiency_variants: [sasrec, mamba, lightgcn, afhe_LM_fixed, afhe_LMG_fixed, afhe_LMG_adaptive]               # python -m src.eval.efficiency
-  efficiency_batches: 20 # test batches timed per variant in the efficiency benchmark
+stats:
+  bootstrap: 10000        # paired bootstrap resamples over users
+  alpha: 0.05
+  delta_rel: 0.01         # non-inferiority margin: allowed relative NDCG@10 loss overall (fix it BEFORE looking at test results)
+  best_baseline_from: [gru4rec, sasrec, mamba4rec, lightgcn, content_only, concat_fusion, a8_fixed_weights, a9_rule_gate]   # best chosen on validation
 
+# ------------------------------------------------------------------------------------------------------
+# STAGE 8  analyze   (thesis 7.15-7.16)     python -m afhe analyze      gate analysis, ablation table, efficiency
+# ------------------------------------------------------------------------------------------------------
+analysis:
+  gate_bins: 8            # bins of log(1+n_i) for the gate-vs-count curve
+  ablations: [a1_count_gate, a2_no_cold_sim, a3_no_aux_loss, a4_no_semantic, a5_no_graph, a6_id_only_seq, a7_repr_fusion, a8_fixed_weights,
+              a9_rule_gate, a10_sasrec_encoder, a11_no_edge_dropout, a12_no_text_quality, a13_df128]
 
 # ------------------------------------------------------------------------------------------------------
-# STAGE 10  |  REPORTING AND STATISTICS                              (Ch 4.6 / Ch 5; eval.report, eval.final_report)
+# STAGE 9  report    (browser)              python -m afhe report
 # ------------------------------------------------------------------------------------------------------
-# Affects tables only; re-run reports, nothing else.
 report:
-  pairs:                 # [A, B] comparisons shown in REPORT.md: paired bootstrap of NDCG(B) - NDCG(A) + per-seed Mann-Whitney / Wilcoxon
-    - [mamba, afhe_LM_fixed]               # H1  semantic evidence helps the sequence model
-    - [afhe_LM_fixed, afhe_LMG_fixed]      # RQ2 graph evidence adds gains
-    - [afhe_LMG_fixed, afhe_LMG_adaptive]  # H2 / RQ3  adaptive gate beats global fixed weights
-    - [mamba, afhe_LMG_adaptive]           # H5  overall accuracy preserved (non-inferiority)
-  margin: 0.005          # non-inferiority margin for H5: B is "not worse" if the lower CI bound of the NDCG difference is above -margin.
-                         # Fix it BEFORE looking at results.
-  n_boot: 1000           # bootstrap resamples (users) for confidence intervals
+  host: 127.0.0.1
+  port: 8765
 
 
 # ======================================================================================================
-#  PART B  -  PROFILES  (machine / data-size presets)
+#  PART B  PROFILES      "section.option: value" overrides of Part A
 # ======================================================================================================
-# A profile is a list of "section.option: value" overrides of Part A. Select with --profile NAME or export AFHE_PROFILE=NAME and use it
-# for EVERY step of one experiment line. Combine with "+": --profile colab+full (later overrides earlier).
-# Each profile has its own proc / results / ckpt folders, so profiles never overwrite each other.
 profiles:
-
-  quick:                 # tiny pipeline check, any hardware: minutes, results meaningless
+  selftest:               # synthetic data, runs in seconds (python -m afhe selftest)
+    compute.device: cpu
+    data.kcore: 3
+    protocol.max_seq_len: 20
+    protocol.cold_frac: 0.1
+    protocol.val_cold_frac: 0.05
+    protocol.segments.few_max: 2
+    protocol.segments.tail_max: 5
+    protocol.segments.mid_max: 15
+    embed.model: hash
+    train.epochs: 2
+    train.seeds: [1, 2]
+    tune.trials: 1
+    stats.bootstrap: 200
+  quick:                  # pipeline check on a small slice of the real data
     data.user_sample_pct: 1
     data.max_users: 2000
     train.epochs: 3
-    paths.proc: data/proc_quick
-    paths.results: results/quick
-    paths.ckpt: checkpoints/quick
-
-  cpu:                   # PC without a GPU (i7-5820K, 32 GB): small data, short sequences, few epochs
-    hw.device: cpu
-    hw.threads: 0
-    hw.eval_batch_size: 256
+    train.seeds: [1, 2]
+    tune.trials: 1
+    stats.bootstrap: 500
+  cpu:                    # development on a CPU-only PC
+    compute.device: cpu
     data.user_sample_pct: 2
     data.max_users: 3000
-    data.max_seq_len: 30
+    protocol.max_seq_len: 30
     train.batch_size: 128
     train.n_neg: 50
     train.epochs: 15
     train.patience: 3
-    paths.proc: data/proc_cpu
-    paths.results: results/cpu
-    paths.ckpt: checkpoints/cpu
-
-  gtx950:                # GTX 950 (~1.5 GB usable): tiny batches + accumulation + activation checkpointing, no AMP (Maxwell)
-                         # needs a CUDA build of PyTorch that supports sm_52; check: python -c "import torch;print(torch.cuda.is_available(), torch.cuda.get_arch_list())"
-    hw.device: cuda
-    hw.gpu_mem_fraction: 0.75
-    hw.amp: false
-    hw.accum_steps: 4
-    hw.grad_ckpt: true
-    hw.eval_batch_size: 64
-    data.user_sample_pct: 5
-    data.max_users: 10000
-    data.max_seq_len: 30
-    train.batch_size: 32
-    train.n_neg: 50
-    train.epochs: 15
-    train.patience: 3
-    paths.proc: data/proc_gtx950
-    paths.results: results/gtx950
-    paths.ckpt: checkpoints/gtx950
-
-  colab:                 # Colab free T4 (~15 GB): fp16 AMP, full-size batches; everything stored on Google Drive
-                         # (prepare data locally with this profile -> ./drive_afhe/, copy it to MyDrive/afhe, then train on Colab)
-    hw.device: cuda
-    hw.amp: true
-    hw.accum_steps: 1
-    hw.grad_ckpt: false
-    hw.eval_batch_size: 512
+    train.seeds: [1, 2, 3]
+    tune.trials: 3
+  colab:                  # free Colab GPU
+    compute.device: cuda
+    compute.amp: true
     data.user_sample_pct: 8
     data.max_users: 20000
-    data.max_seq_len: 50
-    train.batch_size: 256
-    train.n_neg: 100
-    train.epochs: 20
-    train.patience: 3
-    paths.proc: /content/drive/MyDrive/afhe/proc
-    paths.results: /content/drive/MyDrive/afhe/results
-    paths.ckpt: /content/drive/MyDrive/afhe/ckpt
-
-  full:                  # MODIFIER to combine with a machine profile, e.g. colab+full: all users, longer training
-    data.user_sample_pct: 100
-    data.max_users: null
-    train.epochs: 30
-    train.patience: 5
-
+  main:                   # MODIFIER: thesis-scale settings (e.g. colab+main)
+    train.seeds: [1, 2, 3, 4, 5]
+    tune.trials: 6
+    stats.bootstrap: 10000
 
 # ======================================================================================================
-#  PART C  -  VARIANTS  (named experiments = rows of the ablation matrix)
+#  PART C  VARIANTS      {family: ..., set: {section.option: value}}   (A0 = afhe; baselines of thesis 7.11)
+#  families: popularity | seq (single sequence model) | lightgcn | concat | afhe
 # ======================================================================================================
-# A variant is  {model: <family>, set: {section.option: value}}  applied on top of Part A + profile.
-#   model families: sasrec | mamba | lightgcn | afhe        (no-training baselines popularity/content/random: eval.full_rank --baseline)
-# Use:  python -m src.train.run --variant NAME --seed 1      or the sweep (stage 9).   Add your own = add one line here.
-# Variants that change plm.* get their own sentence-transformer embeddings (the sweep creates them automatically).
 variants:
-
-  # ---- C1. Baselines (what AFHE-Rec must beat) ------------------------------------------------------------
-  sasrec:            {model: sasrec}                      # ID-only Transformer sequence model
-  mamba:             {model: mamba}                       # ID-only Mamba sequence model (the sequential backbone alone)
-  lightgcn:          {model: lightgcn}                    # collaborative-only model; cold items score 0
-
-  # ---- C2. Evidence-stream ablations: do semantic (L) and collaborative (G) evidence help, and does adaptive fusion help? (RQ1-RQ3)
-  afhe_LM_fixed:     {model: afhe, set: {model.use: [L, M], model.fusion: fixed}}               # semantic + sequential, learned global weights
-  afhe_LM_adaptive:  {model: afhe, set: {model.use: [L, M], model.fusion: adaptive}}            # semantic + sequential, per-candidate gate
-  afhe_LMG_equal:    {model: afhe, set: {model.fusion: equal}}                                   # all three, equal weights (no learning of weights)
-  afhe_LMG_fixed:    {model: afhe, set: {model.use: [L, M, G], model.fusion: fixed}}            # all three, learned global weights
-  afhe_LMG_adaptive: {model: afhe, set: {model.use: [L, M, G], model.fusion: adaptive}}         # THE PROPOSED MODEL (= defaults)
-
-  # ---- C3. Design checks (are the choices that deviate from the proposal justified?) ---------------------
-  afhe_literal:      {model: afhe, set: {model.pair_term: false}}                                # literal MLP_s(z_F), no pair term
-  afhe_noavail:      {model: afhe, set: {model.gate_feats: false}}                               # gate without availability features
-  afhe_semseq:       {model: afhe, set: {model.sem_in_seq: true}}                                # semantic embedding inside the history encoder
-
-  # ---- C4. Accuracy-vs-visibility curve: strength of collaborative dropout (default 0.3 = afhe_LMG_adaptive) -----------------
-  afhe_cdrop0:       {model: afhe, set: {model.collab_dropout: 0.0}}
-  afhe_cdrop5:       {model: afhe, set: {model.collab_dropout: 0.5}}
-  afhe_cdrop7:       {model: afhe, set: {model.collab_dropout: 0.7}}
-
-  # ---- C5. Item-text ablations (which fields does the sentence-transformer see?) -------------------------------
-  afhe_text_title:   {model: afhe, set: {plm.text_fields: [title]}}
-  afhe_text_rich:    {model: afhe, set: {plm.text_fields: [title, categories, store, features, description], plm.max_seq_length: 256}}
-  afhe_text_all:     {model: afhe, set: {plm.text_fields: [title, categories, store, main_category, features, description, details], plm.max_seq_length: 256, plm.labels: true}}
-
-  # ---- C6. Sentence-transformer ablations -----------------------------------------------------------------------
-  afhe_plm_mpnet:    {model: afhe, set: {plm.name: sentence-transformers/all-mpnet-base-v2, plm.max_seq_length: 256}}   # 768-d, slower
-  afhe_plm_bge:      {model: afhe, set: {plm.name: BAAI/bge-small-en-v1.5}}                                            # 384-d
+  # ---- baselines ----------------------------------------------------------------------------------------
+  popularity:        {family: popularity}
+  gru4rec:           {family: seq, set: {model.encoder: gru, model.seq_input: id}}
+  sasrec:            {family: seq, set: {model.encoder: sasrec, model.seq_input: id}}
+  mamba4rec:         {family: seq, set: {model.encoder: mamba, model.seq_input: id}}
+  lightgcn:          {family: lightgcn}
+  content_only:      {family: seq, set: {model.encoder: mamba, model.seq_input: text}}   # text-embedding sequence model, no ID embeddings
+  concat_fusion:     {family: concat}                                                      # concatenate [text, sequence, graph] -> one scorer
+  # ---- proposed model and ablations (thesis 7.16) -------------------------------------------------------
+  afhe:                {family: afhe}                                                                  # A0
+  a1_count_gate:       {family: afhe, set: {model.gate: count}}                                        # gate sees counts only
+  a2_no_cold_sim:      {family: afhe, set: {train.p_cold: 0.0, train.p_hist: 0.0}}                     # no simulated cold start
+  a3_no_aux_loss:      {family: afhe, set: {train.lambda_aux: 0.0}}                                    # no auxiliary branch losses
+  a4_no_semantic:      {family: afhe, set: {model.branches: [M, G]}}                                   # no semantic branch
+  a5_no_graph:         {family: afhe, set: {model.branches: [L, M]}}                                   # no collaborative branch
+  a6_id_only_seq:      {family: afhe, set: {model.seq_input: id}}                                      # sequence input without text
+  a7_repr_fusion:      {family: afhe, set: {model.fusion: representation}}                             # representation-level fusion
+  a8_fixed_weights:    {family: afhe, set: {model.gate: fixed}}                                        # = tuned global fixed-weight baseline
+  a9_rule_gate:        {family: afhe, set: {model.gate: rule}}                                         # = count-rule gate baseline
+  a10_sasrec_encoder:  {family: afhe, set: {model.encoder: sasrec}}                                    # other sequence encoder
+  a11_no_edge_dropout: {family: afhe, set: {train.edge_dropout: 0.0}}
+  a12_no_text_quality: {family: afhe, set: {model.text_quality: false}}
+  a13_df128:           {family: afhe, set: {model.d_f: 128}}

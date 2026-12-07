@@ -1,0 +1,111 @@
+"""Single configuration file -> resolved, validated Cfg.   configs/config.yaml < --profile < variant < --set section.option=value
+Part A of the file = stage settings, Part B = profiles, Part C = variants (baselines and ablations A0-A13)."""
+import copy, hashlib, json, os
+import yaml
+
+CONFIG_PATH = "configs/config.yaml"
+TEXT_FIELDS = ("title", "brand", "categories", "description")  # thesis 6.5: no review- or behaviour-derived fields
+FAMILIES = ("popularity", "seq", "lightgcn", "concat", "afhe")
+
+
+class Cfg(dict):
+    """dict with attribute access: cfg.data.kcore"""
+    def __getattr__(self, k):
+        try:
+            return self[k]
+        except KeyError:
+            raise AttributeError(k)
+
+
+def _wrap(x):
+    if isinstance(x, dict):
+        return Cfg({k: _wrap(v) for k, v in x.items()})
+    return [_wrap(v) for v in x] if isinstance(x, list) else x
+
+
+def _set(cfg, key, val):
+    *parents, last = key.split(".")
+    d = cfg
+    for p in parents:
+        if p not in d:
+            raise KeyError(f"unknown option '{key}' (no section '{p}')")
+        d = d[p]
+    if last not in d:
+        raise KeyError(f"unknown option '{key}': check the spelling (all options are defined in {CONFIG_PATH})")
+    d[last] = val
+
+
+def read(path=CONFIG_PATH):
+    """-> (base settings, profiles, variants) exactly as written in the file."""
+    raw = yaml.safe_load(open(path, encoding="utf-8"))
+    return raw, raw.pop("profiles", {}), raw.pop("variants", {})
+
+
+def _apply_variant(cfg, name, v):
+    cfg["variant"], cfg["family"] = name, v["family"]
+    for k, val in v.get("set", {}).items():
+        _set(cfg, k, val)
+
+
+def load(path=CONFIG_PATH, profile=None, variant=None, sets=()):
+    cfg, profiles, variants = read(path)
+    prof = profile or os.environ.get("AFHE_PROFILE") or ""
+    for name in filter(None, prof.split("+")):
+        if name not in profiles:
+            raise KeyError(f"unknown profile '{name}'. Available: {sorted(profiles)}")
+        for k, v in profiles[name].items():
+            _set(cfg, k, v)
+    cfg["profile"], cfg["variant"], cfg["family"] = prof or "default", None, "afhe"
+    base = copy.deepcopy(cfg)
+    if variant:
+        if variant not in variants:
+            raise KeyError(f"unknown variant '{variant}'. Available: {sorted(variants)}")
+        _apply_variant(cfg, variant, variants[variant])
+    for s in sets:
+        if "=" not in s:
+            raise ValueError(f"--set expects key=value, got '{s}'")
+        k, val = s.split("=", 1)
+        _set(cfg, k, yaml.safe_load(val))
+    cfg = _wrap(cfg)
+    validate(cfg)
+    for name, v in variants.items():  # every variant must be valid, so typos surface immediately
+        c = copy.deepcopy(base)
+        _apply_variant(c, name, v)
+        validate(_wrap(c))
+    return cfg
+
+
+def validate(cfg):
+    d, p, e, m, t = cfg.data, cfg.protocol, cfg.embed, cfg.model, cfg.train
+    assert cfg.family in FAMILIES, f"family={cfg.family!r}; allowed {FAMILIES}"
+    assert d.kcore >= 1 and 0 < d.user_sample_pct <= 100, "data.kcore >= 1 and 0 < data.user_sample_pct <= 100"
+    bad = [f for f in d.text_fields if f not in TEXT_FIELDS]
+    assert d.text_fields and not bad, f"data.text_fields {bad} not allowed; use a subset of {TEXT_FIELDS}"
+    assert all(f in d.max_chars for f in d.text_fields), "data.max_chars needs an entry for every text field"
+    assert p.max_seq_len >= 2 and 0 <= p.cold_frac < 1 and 0 <= p.val_cold_frac < 1 and p.cold_frac + p.val_cold_frac < 1, "protocol fractions invalid"
+    s = p.segments
+    assert 0 < s.few_max < s.tail_max < s.mid_max, "protocol.segments must satisfy 0 < few_max < tail_max < mid_max"
+    assert e.max_seq_length > 0 and e.batch_size > 0, "embed.max_seq_length / batch_size must be positive"
+    assert m.encoder in ("mamba", "sasrec", "gru"), f"model.encoder={m.encoder!r}"
+    assert m.seq_input in ("id_text", "id", "text"), f"model.seq_input={m.seq_input!r}"
+    assert m.gate in ("content", "count", "rule", "fixed", "equal"), f"model.gate={m.gate!r}"
+    assert m.fusion in ("score", "representation"), f"model.fusion={m.fusion!r}"
+    assert m.branches and set(m.branches) <= {"L", "M", "G"}, f"model.branches={m.branches!r} must be a subset of L, M, G"
+    assert 0 <= m.weight_floor < 1 / len(m.branches), "model.weight_floor must be in [0, 1/#branches)"
+    assert t.epochs >= 1 and t.batch_size >= 1 and 0 <= t.neg_uniform_mix <= 1, "train.epochs / batch_size / neg_uniform_mix invalid"
+    assert all(0 <= t[k] < 1 for k in ("p_cold", "p_hist", "edge_dropout")), "train.p_cold / p_hist / edge_dropout must be in [0,1)"
+    assert cfg.compute.device in ("auto", "cpu", "cuda") and cfg.compute.accum_steps >= 1, "compute.device / accum_steps invalid"
+    assert cfg.eval.ks and cfg.stats.bootstrap >= 100 and 0 < cfg.stats.alpha < 1 and cfg.stats.delta_rel > 0, "eval / stats settings invalid"
+
+
+def fingerprint(cfg, *sections, extra=None):
+    """Short hash of the given config sections (+ seed + extra); decides whether a stage is up to date."""
+    blob = json.dumps({"cfg": {s: cfg[s] for s in sections}, "seed": cfg["seed"], "extra": extra}, sort_keys=True, default=str)
+    return hashlib.sha1(blob.encode()).hexdigest()[:10]
+
+
+def flat(d, prefix=""):
+    out = {}
+    for k, v in d.items():
+        out.update(flat(v, f"{prefix}{k}.") if isinstance(v, dict) else {f"{prefix}{k}": v})
+    return out

@@ -1,0 +1,102 @@
+"""Command line:  python -m afhe <command> [--profile P] [--variant V] [--set k=v ...] [--force]"""
+import argparse, os, sys, time
+from . import config as C
+from . import s1_data, s2_protocol, s3_embed
+from .db import STAGE_ORDER, Db, db_path
+from .log import Logger
+
+STAGES = {"data": s1_data, "protocol": s2_protocol, "embed": s3_embed}
+COMMANDS = {"data": "stage 1: raw reviews -> filtered interactions, items, item text", "protocol": "stage 2: split, cold items, segments",
+            "embed": "stage 3: frozen text embeddings", "prepare": "stages 1-3", "status": "what is done / stale",
+            "config": "show the resolved configuration", "doctor": "check the environment", "selftest": "end-to-end check on synthetic data"}
+
+
+def _stage_line(name, info):
+    f = {"data": lambda i: f"users={i['final']['users']:,} items={i['final']['items']:,} interactions={i['final']['interactions']:,}",
+         "protocol": lambda i: f"train={i['train_users']:,} val={i['val_instances']:,} test={i['test_instances']:,} sparse test {i['sparse_test_pct']}%",
+         "embed": lambda i: f"{i['model']} dim={i['dim']} truncated {i['truncated_pct']}%"}.get(name)
+    try:
+        return f(info) if f else ""
+    except KeyError:
+        return ""
+
+
+def cmd_status(cfg, db):
+    print(f"profile {cfg.profile} | database {os.path.abspath(db.path)} ({os.path.getsize(db.path) / 1e6:.1f} MB)")
+    for s in STAGE_ORDER:
+        r = db.stage_get(s)
+        print(f"  {s:9s} {(r['status'] if r else 'pending'):8s} {(r['finished'] if r else ''):20s} {_stage_line(s, db.stage_info(s)) if r else ''}")
+
+
+def cmd_config(cfg):
+    cur = None
+    for k, v in C.flat(cfg).items():
+        if k.split(".")[0] != cur:
+            cur = k.split(".")[0]
+            print(f"\n[{cur}]")
+        print(f"  {k} = {v}")
+
+
+def cmd_doctor(args):
+    import importlib, platform
+    print(f"python {platform.python_version()} | {platform.platform()} | cpu cores {os.cpu_count()}")
+    for mod in ("numpy", "pandas", "yaml", "tqdm", "torch", "sentence_transformers"):
+        try:
+            m = importlib.import_module(mod)
+            extra = ""
+            if mod == "torch":
+                extra = f" | cuda {'yes: ' + m.cuda.get_device_name(0) + ' ' + str(m.cuda.get_arch_list()) if m.cuda.is_available() else 'NO (CPU-only build or no GPU)'}"
+            print(f"  ok       {mod} {getattr(m, '__version__', '')}{extra}")
+        except ImportError:
+            print(f"  MISSING  {mod}" + ("  (needed from stage 3 with a real encoder / stage 4)" if mod in ("torch", "sentence_transformers") else ""))
+    try:
+        cfg = C.load(args.config, args.profile, None, args.set)
+    except (KeyError, ValueError, AssertionError) as e:
+        return print(f"  config error: {e}")
+    for meta in (False, True):
+        try:
+            print(f"  ok       {'metadata' if meta else 'reviews '} file: {s1_data.find_file(cfg.paths.raw, cfg.data.category, meta)}")
+        except FileNotFoundError as e:
+            print(f"  MISSING  {e}")
+    print(f"  database: {os.path.abspath(db_path(cfg))}")
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="python -m afhe", description="AFHE-Rec pipeline")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--config", default=C.CONFIG_PATH)
+    common.add_argument("--profile", help="profile(s) from Part B of the config, e.g. cpu or colab+main")
+    common.add_argument("--variant", help="variant from Part C of the config")
+    common.add_argument("--set", nargs="*", default=[], metavar="K=V")
+    common.add_argument("--force", action="store_true", help="redo the stage even if it is up to date")
+    for name, text in COMMANDS.items():
+        sub.add_parser(name, parents=[common], help=text)
+    args = ap.parse_args(argv)
+    if args.cmd == "doctor":
+        return cmd_doctor(args)
+    if args.cmd == "selftest":
+        from .selftest import run as selftest
+        return selftest()
+    try:
+        cfg = C.load(args.config, args.profile, args.variant, args.set)
+    except (KeyError, ValueError, AssertionError) as e:
+        sys.exit(f"config error: {e}")
+    if args.cmd == "config":
+        return cmd_config(cfg)
+    if args.cmd == "status" and not os.path.exists(db_path(cfg)):
+        return print(f"profile {cfg.profile}: no database yet ({os.path.abspath(db_path(cfg))}); run  python -m afhe prepare")
+    db = Db(db_path(cfg))
+    db.save_config(cfg)
+    try:
+        if args.cmd == "status":
+            return cmd_status(cfg, db)
+        for name in (["data", "protocol", "embed"] if args.cmd == "prepare" else [args.cmd]):
+            log = Logger(db, name)
+            try:
+                STAGES[name].run(cfg, db, log, args.force)
+            except (AssertionError, FileNotFoundError, KeyError) as e:
+                log.error(str(e))
+                sys.exit(1)
+    finally:
+        db.close()
