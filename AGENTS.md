@@ -10,4 +10,5 @@ Spec: `docs/PROPOSAL.md` (the thesis). Code: package `afhe/`, one module per sta
 4. Stages are idempotent (input hash), fail fast with clear messages, and take `(cfg, db, log)`; no globals. Statistics are pure functions.
 5. Logging: one informative line per event via `afhe/log.py`; never dump configs (they are snapshotted in the database).
 6. Every stage must be covered by `python -m afhe selftest` (synthetic data, no download). Do not claim results that were not computed.
-7. Never use behaviour-derived item fields (ratings, also-bought) as item text (thesis 6.5).
+7. The sequence backbone is SASRec (GRU optional). `afhe_acc` (family acc) is accuracy-only: no cold-start / long-tail components.
+8. Never use behaviour-derived item fields (ratings, also-bought) as item text (thesis 6.5).

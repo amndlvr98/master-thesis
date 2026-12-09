@@ -1,5 +1,6 @@
 """STAGE 4  MODELS  (thesis 7.3-7.8, 7.11)
-One network, `Net`, covers AFHE-Rec, its ablations and the learned baselines; they differ only in the branches, gate and fusion they use.
+One network, `Net`, covers AFHE-Rec, the accuracy-focused hybrid (family acc), their ablations and the learned baselines; they differ only in
+the branches, gate, fusion and training objective they use. The sequence backbone is SASRec (or GRU).
     L semantic    s_L = tau_L cos(W_L h_u, t_i)        text embedding t_i (frozen, PCA-initialised projection fitted on training items)
     M sequential  s_M = tau_M cos(h_u, e_i) * m_i      ID embedding e_i, available only when the item has training evidence (m_i)
     G collab.     s_G = tau_G cos(g_u, g_i) * m_i      LightGCN on the training graph
@@ -37,52 +38,6 @@ def pca_init(lin, x):
 
 
 # ---------------------------------------------------------------- sequence encoders: (x [B,L,d] zeroed at padding, pad [B,L]) -> [B,d]
-class MambaMixer(nn.Module):
-    """Selective state-space block in pure PyTorch (sequential scan, one fused op per step)."""
-    def __init__(self, d, c):
-        super().__init__()
-        self.di, self.ds, self.dt_rank = c.expand * d, c.d_state, math.ceil(d / 16)
-        self.in_proj = nn.Linear(d, 2 * self.di, bias=False)
-        self.conv = nn.Conv1d(self.di, self.di, c.d_conv, groups=self.di, padding=c.d_conv - 1, bias=False)
-        self.x_proj = nn.Linear(self.di, self.dt_rank + 2 * self.ds, bias=False)
-        self.dt_proj = nn.Linear(self.dt_rank, self.di)
-        self.out_proj = nn.Linear(self.di, d, bias=False)
-        self.A_log = nn.Parameter(torch.log(torch.arange(1, self.ds + 1).float()).repeat(self.di, 1))
-        self.D = nn.Parameter(torch.ones(self.di))
-        dt = torch.exp(torch.rand(self.di) * (math.log(0.1) - math.log(1e-3)) + math.log(1e-3)).clamp(min=1e-4)
-        with torch.no_grad():
-            self.dt_proj.bias.copy_(dt + torch.log(-torch.expm1(-dt)))
-
-    def forward(self, x):
-        B, L, _ = x.shape
-        x, z = self.in_proj(x).chunk(2, -1)
-        x = F.silu(self.conv(x.transpose(1, 2))[..., :L].transpose(1, 2))
-        dt, Bm, Cm = self.x_proj(x).split([self.dt_rank, self.ds, self.ds], -1)
-        dt = F.softplus(self.dt_proj(dt))
-        dA = torch.exp(dt.unsqueeze(-1) * -torch.exp(self.A_log))
-        dBx = dt.unsqueeze(-1) * Bm.unsqueeze(2) * x.unsqueeze(-1)
-        h, hs = x.new_zeros(B, self.di, self.ds), []
-        for t in range(L):
-            h = torch.addcmul(dBx[:, t], dA[:, t], h)  # dA_t * h + dBx_t
-            hs.append(h)
-        y = (torch.stack(hs, 1) * Cm.unsqueeze(2)).sum(-1) + x * self.D
-        return self.out_proj(y * F.silu(z))
-
-
-class MambaEnc(nn.Module):
-    def __init__(self, d, c, dropout, L):
-        super().__init__()
-        self.ln = nn.ModuleList(nn.LayerNorm(d) for _ in range(c.layers))
-        self.mix = nn.ModuleList(MambaMixer(d, c) for _ in range(c.layers))
-        self.norm, self.drop = nn.LayerNorm(d), nn.Dropout(dropout)
-
-    def forward(self, x, pad):
-        keep = (~pad).unsqueeze(-1)
-        for ln, mix in zip(self.ln, self.mix):
-            x = x + self.drop(mix(ln(x) * keep))  # padding stays inert
-        return self.norm(x)[:, -1]
-
-
 class SasEnc(nn.Module):
     def __init__(self, d, c, dropout, L):
         super().__init__()
@@ -107,7 +62,7 @@ class GruEnc(nn.Module):
         return self.gru(x)[0][:, -1]
 
 
-ENCODERS = {"mamba": ("mamba", MambaEnc), "sasrec": ("sasrec", SasEnc), "gru": ("gru", GruEnc)}
+ENCODERS = {"sasrec": SasEnc, "gru": GruEnc}
 
 
 # ---------------------------------------------------------------- collaborative branch
@@ -160,7 +115,7 @@ def resolve(cfg):
         return ["G"], "equal", "score"
     if f == "concat":
         return ["L", "M", "G"], "equal", "concat"
-    return list(m.branches), m.gate, m.fusion
+    return list(m.branches), m.gate, m.fusion  # afhe and acc
 
 
 class Net(nn.Module):
@@ -186,8 +141,7 @@ class Net(nn.Module):
             nn.init.normal_(self.id.weight, std=0.1)
             with torch.no_grad():
                 self.id.weight[0].zero_()
-        key, cls = ENCODERS[m.encoder]
-        self.enc = cls(d, m[key], m.dropout, data.L) if self.needs_seq else None
+        self.enc = ENCODERS[m.encoder](d, m[m.encoder], m.dropout, data.L) if self.needs_seq else None
         self.WL = nn.Linear(d, d, bias=False) if ("L" in K or self.concat) else None
         edges = np.concatenate([np.stack([np.full(len(tr), u), tr], 1) for u, tr in p.train]).astype(np.int64)
         self.graph = Graph(p.n_users, n, d, m.gcn_layers, edges) if ("G" in K or self.concat) else None
@@ -195,24 +149,30 @@ class Net(nn.Module):
         self.glog = nn.Parameter(torch.zeros(len(K)))                          # gate 'fixed': global weights
         self.rule = nn.Parameter(torch.tensor([1.0, 0.5]))                     # gate 'rule': g_L = sigmoid(a - b log(1+n_i))
         self.readout = nn.Parameter(torch.full((d,), 10.0))                    # fusion 'representation'
-        if self.gate_mode in ("count", "content") and len(K) > 1:
-            din = 5 + (len(K) + 2 * m.psi_dim if self.gate_mode == "content" else 0)
+        if self.gate_mode in ("count", "content", "user") and len(K) > 1:
+            din = {"count": 5, "content": 5 + len(K) + 2 * m.psi_dim, "user": m.psi_dim + 2}[self.gate_mode]
             self.gate_mlp = nn.Sequential(nn.Linear(din, m.gate_hidden), nn.ReLU(), nn.Linear(m.gate_hidden, len(K)))
+            if self.gate_mode in ("content", "user"):
+                self.psi_u = nn.Linear(d, m.psi_dim)
             if self.gate_mode == "content":
-                self.psi_i, self.psi_u = nn.Linear(Dt, m.psi_dim), nn.Linear(d, m.psi_dim)
+                self.psi_i = nn.Linear(Dt, m.psi_dim)
 
     def _gate(self, users, hist, hu, S, a, cand, B):
         K, C = len(self.K), S[0].shape[1]
-        n_i = _item(self.counts * a, cand, B)                  # effective training count (0 when the item is masked)
         mode = "equal" if (self.gate_mode == "rule" and "L" not in self.K) else self.gate_mode
         if mode == "equal":
             g = S[0].new_full(tuple(S[0].shape) + (K,), 1.0 / K)
         elif mode == "fixed":
             g = torch.softmax(self.glog, 0).expand(B, C, K)
+        elif mode == "user":  # accuracy model: one weight vector per USER (ensemble of the evidences), no item-level or cold-start signal
+            f = torch.cat([self.psi_u(hu), torch.log1p((hist > 0).sum(1).float())[:, None], torch.log1p(self.ucount[users])[:, None]], -1)
+            g = torch.softmax(self.gate_mlp(f), -1).unsqueeze(1)
         elif mode == "rule":
+            n_i = _item(self.counts * a, cand, B)
             gl = torch.sigmoid(self.rule[0] - self.rule[1] * torch.log1p(n_i))
             g = torch.stack([gl if k == "L" else (1 - gl) / (K - 1) for k in self.K], -1)
         else:
+            n_i = _item(self.counts * a, cand, B)              # effective training count (0 when the item is masked)
             c = torch.stack([torch.log1p(n_i), torch.log1p(self.ucount[users])[:, None].expand(B, C),
                              torch.log1p((hist > 0).sum(1).float())[:, None].expand(B, C), 1 - _item(a, cand, B),
                              _item(self.q, cand, B) * (1.0 if self.text_q else 0.0)], -1)    # availability features c_ui

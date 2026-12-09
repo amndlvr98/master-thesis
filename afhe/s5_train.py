@@ -13,12 +13,15 @@ from .compute import pick_device
 from .config import fingerprint
 from .db import STAGE_ORDER
 from .metrics import rank_instances, summarize
+from .progress import bar, fmt_time
 from .s4_models import build_model
 
 HP_SECTION = {"lr": "train", "weight_decay": "train", "p_cold": "train", "edge_dropout": "train", "lambda_aux": "train",
-              "lambda_entropy": "train", "dropout": "model", "d_f": "model", "weight_floor": "model"}
-APPLIES = {"seq": {"lr", "weight_decay", "dropout", "d_f"}, "lightgcn": {"lr", "weight_decay", "d_f", "edge_dropout"},
-           "concat": {"lr", "weight_decay", "dropout", "d_f", "edge_dropout", "p_cold"}, "afhe": set(HP_SECTION), "popularity": set()}
+              "lambda_entropy": "train", "loss": "train", "dropout": "model", "d_f": "model", "weight_floor": "model"}
+APPLIES = {"seq": {"lr", "weight_decay", "dropout", "d_f", "loss"}, "lightgcn": {"lr", "weight_decay", "d_f", "edge_dropout", "loss"},
+           "concat": {"lr", "weight_decay", "dropout", "d_f", "edge_dropout", "p_cold"}, "afhe": set(HP_SECTION) - {"loss"},
+           "acc": {"lr", "weight_decay", "dropout", "d_f", "edge_dropout", "lambda_aux", "weight_floor", "loss"}, "popularity": set()}
+COLD_AWARE = ("afhe", "concat")  # families designed for cold start: tuned on warm + cold validation; all others on warm validation only
 
 
 # ---------------------------------------------------------------- hyper-parameters
@@ -88,12 +91,14 @@ class Negatives:
 
 
 # ---------------------------------------------------------------- training
-def _loss(score, parts, cfg):
-    t, z = cfg.train, torch.zeros(score.shape[0], dtype=torch.long, device=score.device)
-    loss = F.cross_entropy(score, z)
-    if cfg.family == "afhe" and parts is not None and parts["g"] is not None:
+def _loss(score, parts, cfg, target, mask):
+    """Cross-entropy of the fused score (+ auxiliary branch losses, gate entropy). mask hides items that are not training items (full softmax)."""
+    t = cfg.train
+    ce = lambda x: F.cross_entropy(x if mask is None else x.masked_fill(mask, float("-inf")), target)
+    loss = ce(score)
+    if cfg.family in ("afhe", "acc") and parts is not None and parts["g"] is not None:
         if t.lambda_aux > 0:
-            loss = loss + t.lambda_aux * sum(F.cross_entropy(s, z) for s in parts["S"])
+            loss = loss + t.lambda_aux * sum(ce(s) for s in parts["S"])
         if t.lambda_entropy > 0:  # keeps the gate from collapsing onto one branch
             g = parts["g"]
             loss = loss + t.lambda_entropy * (g * torch.log(g + 1e-9)).sum(-1).mean()
@@ -113,7 +118,7 @@ def _params(model):
     return {k: v.detach().cpu().clone() for k, v in model.state_dict().items() if k in names}
 
 
-def fit(cfg, data, dev, seed, log=None):
+def fit(cfg, data, dev, seed, log=None, desc=""):
     """Train one model; the best epoch (warm-validation NDCG@10, early stopping) is restored. Returns (model, info)."""
     torch.manual_seed(seed)
     t, rng, t0 = cfg.train, np.random.default_rng(seed), time.time()
@@ -124,33 +129,43 @@ def fit(cfg, data, dev, seed, log=None):
         v = _val(model, data, cfg, dev)
         return model, {**info, "val_warm": v["warm"], "val_cold": v["cold"], "seconds": time.time() - t0}
     opt = torch.optim.Adam(params, lr=t.lr, weight_decay=t.weight_decay)
-    inst, neg, N, sim = Instances(data.p, data.L), Negatives(data.p, t.neg_uniform_mix, seed), data.p.n_items, cfg.family in ("afhe", "concat")
-    best, bad = {"warm": -1.0, "cold": 0.0, "state": None}, 0
+    inst, neg, N, sim = Instances(data.p, data.L), Negatives(data.p, t.neg_uniform_mix, seed), data.p.n_items, cfg.family in COLD_AWARE
+    best, bad, full = {"warm": -1.0, "cold": 0.0, "state": None}, 0, t.loss == "full"
+    not_train = torch.from_numpy(data.p.counts[1:] == 0).to(dev)[None, :]   # full softmax runs over TRAINING items only (no held-out item identity leaks)
     for ep in range(1, t.epochs + 1):
         e0, order, tot, nb = time.time(), rng.permutation(len(inst)), 0.0, 0
         model.train()
         opt.zero_grad()
+        pb = bar(total=-(-len(order) // t.batch_size), desc=f"{desc} epoch {ep}/{t.epochs}", unit="batch", leave=False)
         for si, s in enumerate(range(0, len(order), t.batch_size)):
             idx = order[s:s + t.batch_size]
             users, hist, pos = inst.batch(idx, dev)
-            cand = torch.cat([pos[:, None], torch.from_numpy(neg.sample(inst.y[idx], t.n_neg)).to(dev)], 1)
             cold = None
             if sim and t.p_cold > 0:
                 cold = (torch.rand(N + 1, device=dev) < t.p_cold).float()
                 cold[0] = 0
             step = types.SimpleNamespace(cold=cold, p_hist=t.p_hist if sim else 0.0, edge_dropout=t.edge_dropout)
-            score, parts = model(users, hist, cand, step)
-            loss = _loss(score, parts, cfg)
+            if full:
+                score, parts = model(users, hist, None, step)                       # [B, N] over all items
+                loss = _loss(score, parts, cfg, pos - 1, not_train)
+            else:
+                cand = torch.cat([pos[:, None], torch.from_numpy(neg.sample(inst.y[idx], t.n_neg)).to(dev)], 1)
+                score, parts = model(users, hist, cand, step)
+                loss = _loss(score, parts, cfg, torch.zeros(len(idx), dtype=torch.long, device=dev), None)
             (loss / cfg.compute.accum_steps).backward()
             if (si + 1) % cfg.compute.accum_steps == 0 or s + t.batch_size >= len(order):
                 torch.nn.utils.clip_grad_norm_(params, t.clip)
                 opt.step()
                 opt.zero_grad()
             tot, nb = tot + float(loss.item()), nb + 1
+            pb.update(1)
+        pb.close()
         v = _val(model, data, cfg, dev)
         info["history"].append({"epoch": ep, "loss": tot / nb, "warm": v["warm"], "cold": v["cold"], "sec": time.time() - e0})
         if log:
-            log.info(f"epoch {ep:2d} loss {tot / nb:.4f} | val NDCG@10 warm {v['warm']:.4f} cold {v['cold']:.4f} ({time.time() - e0:.0f}s)")
+            spent = time.time() - t0
+            log.info(f"epoch {ep:2d}/{t.epochs} loss {tot / nb:.4f} | val NDCG@10 warm {v['warm']:.4f} cold {v['cold']:.4f} | {time.time() - e0:.0f}s, "
+                     f"elapsed {fmt_time(spent)}, at most {fmt_time(spent / ep * (t.epochs - ep))} left")
         if v["warm"] > best["warm"]:
             best, bad, info["best_epoch"] = {**v, "state": _params(model)}, 0, ep
         else:
@@ -221,31 +236,62 @@ def tune(cfg, cfg_of, db, log, data, names):
     return results
 
 
-def best_hp(db, cfg, name, data):
-    """Tuned hyper-parameters: a model of tune.models uses its own; every other variant (ablations) inherits AFHE's. None if not tuned yet."""
-    for v in ((name,) if name in cfg.tune.models else ("afhe",)):
+def best_hp(db, cfg, name, family, data):
+    """Tuned hyper-parameters: a model of tune.models uses its own; other variants inherit their family's main model (afhe / afhe_acc)."""
+    for v in ((name,) if name in cfg.tune.models else (("afhe_acc",) if family == "acc" else ("afhe",))):
         r = db.one("SELECT hp FROM best_hp WHERE variant=? AND data_id=?", (v, data.id))
         if r is not None:
             return json.loads(r["hp"])
     return None
 
 
+def tune(cfg, cfg_of, db, log, data, names):
+    dev, results, t0 = pick_device(cfg, log), {}, time.time()
+    plan = [(v, vc, sample_hps(vc, cfg.tune.trials)) for v, vc in ((v, cfg_of(v)) for v in names) if vc.family != "popularity"]
+    total = sum(len(t) for _, _, t in plan)
+    pb = bar(total=total, desc="tune", unit="trial")
+    for v, vc, trials in plan:
+        scores = []
+        for i, hp in enumerate(trials):
+            c = with_hp(vc, hp)
+            key = run_key(c, hp, cfg.seed, "tune", data.id)
+            row = db.one("SELECT val_warm, val_cold FROM runs WHERE key=? AND status='done'", (key,))
+            if row is None:
+                _, info = fit(c, data, dev, cfg.seed, desc=f"{v} trial {i + 1}/{len(trials)}")
+                record_run(db, c, "tune", cfg.seed, i, hp, key, data.id, info)
+                row = {"val_warm": info["val_warm"], "val_cold": info["val_cold"]}
+            scores.append((row["val_warm"] + (row["val_cold"] if vc.family in COLD_AWARE else 0.0), hp))
+            pb.update(1)
+            log.info(f"{v} trial {i + 1}/{len(trials)} {hp or 'defaults'} -> val NDCG@10 warm {row['val_warm']:.4f} cold {row['val_cold']:.4f}")
+        obj, hp = max(scores, key=lambda s: s[0])
+        db.run("INSERT OR REPLACE INTO best_hp(variant, hp, objective, trials, data_id) VALUES (?,?,?,?,?)", (v, json.dumps(hp), obj, len(trials), data.id))
+        db.commit()
+        results[v] = {"hp": hp, "objective": round(obj, 4)}
+        log.info(f"{v}: best {hp or 'defaults'} (objective {obj:.4f})")
+    pb.close()
+    log.info(f"tuning finished: {total} trials in {fmt_time(time.time() - t0)}")
+    return results
+
+
 def train(cfg, cfg_of, db, log, data, names, seeds):
-    dev, n_new = pick_device(cfg, log), 0
-    for v in names:
-        vc = cfg_of(v)
-        hp = {} if vc.family == "popularity" else best_hp(db, cfg, v, data)
+    dev, n_new, t0 = pick_device(cfg, log), 0, time.time()
+    plan = [(v, cfg_of(v)) for v in names]
+    pb = bar(total=sum(1 if vc.family == "popularity" else len(seeds) for _, vc in plan), desc="train", unit="run")
+    for v, vc in plan:
+        hp = {} if vc.family == "popularity" else best_hp(db, cfg, v, vc.family, data)
         if hp is None:
             log.warn(f"{v}: no tuned hyper-parameters yet -> config defaults (run `python -m afhe tune` first)")
             hp = {}
         c = with_hp(vc, hp)
         for s in ([0] if vc.family == "popularity" else seeds):
             key = run_key(c, hp, s, "final", data.id)
-            if db.one("SELECT id FROM runs WHERE key=? AND status='done'", (key,)):
-                continue
-            lg = log.child(f"train {v} s{s}")
-            model, info = fit(c, data, dev, s, lg)
-            record_run(db, c, "final", s, 0, hp, key, data.id, info, pack(model) if info["n_params"] else None)
-            n_new += 1
-            lg.info(f"done: best epoch {info['best_epoch']}, val NDCG@10 warm {info['val_warm']:.4f} cold {info['val_cold']:.4f} | {info['seconds'] / 60:.1f} min")
+            if db.one("SELECT id FROM runs WHERE key=? AND status='done'", (key,)) is None:
+                lg = log.child(f"train {v} s{s}")
+                model, info = fit(c, data, dev, s, lg, desc=f"{v} s{s}")
+                record_run(db, c, "final", s, 0, hp, key, data.id, info, pack(model) if info["n_params"] else None)
+                n_new += 1
+                lg.info(f"done: best epoch {info['best_epoch']}, val NDCG@10 warm {info['val_warm']:.4f} cold {info['val_cold']:.4f} | {fmt_time(info['seconds'])}")
+            pb.update(1)
+    pb.close()
+    log.info(f"training finished: {n_new} new runs in {fmt_time(time.time() - t0)}")
     return n_new

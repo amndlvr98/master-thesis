@@ -2,15 +2,16 @@
 The rank of a target is counted among ALL items except those in the user's history; ties get the average rank."""
 import numpy as np
 import torch
+from .progress import bar
 
 
 @torch.no_grad()
-def rank_instances(model, instances, data, dev, batch=64):
+def rank_instances(model, instances, data, dev, batch=64, desc=None):
     """instances: [(user, history, target)] -> 0-based rank of every target (float array)."""
     N, L = data.p.n_items, data.L
     model.eval()
     out = []
-    for s in range(0, len(instances), batch):
+    for s in (bar(range(0, len(instances), batch), desc=desc, unit="batch", leave=False) if desc else range(0, len(instances), batch)):
         ch = instances[s:s + batch]
         hist = torch.zeros(len(ch), L, dtype=torch.long)
         for r, (_, h, _) in enumerate(ch):

@@ -62,23 +62,24 @@ embed:
 # STAGE 4  model     (thesis 7.3-7.8)       used by tune / train
 # ------------------------------------------------------------------------------------------------------
 #   text t_i --PCA/W--> s_L = tau_L <p_u, t_i>        user via adapter of the sequence state h_u
-#   history  --Mamba--> s_M = tau_M <h_u, e_i> * m_i   ID embedding available only for warm items (mask m_i)
+#   history  --SASRec-> s_M = tau_M <h_u, e_i> * m_i   ID embedding available only for warm items (mask m_i)
 #   graph    --LightGCN-> s_G = tau_G <g_u, g_i> * m_i
 #   gate g(u,i) = softmax(MLP[c_ui, sg(s_L), sg(s_M), sg(s_G), psi_i, psi_u]) with weight floor;   score = sum_k g_k s_k
+#   family acc (accuracy only): same evidences, one gate weight vector per USER, full-softmax loss, no cold-start / long-tail components
 model:
   d_f: 64                 # shared dimension of all branch embeddings
   dropout: 0.2
-  encoder: mamba          # sequence encoder: mamba | sasrec | gru
+  encoder: sasrec         # sequence backbone: sasrec | gru
   seq_input: id_text      # sequence input per item: id_text (m_j*e_j + text) | id (ID only) | text (text only, no ID)
   branches: [L, M, G]     # evidence branches used: any non-empty subset of L (semantic), M (sequential), G (collaborative)
-  gate: content           # content (counts + scores + content summaries) | count (counts only) | rule (g_L = sigmoid(a - b log(1+n_i))) | fixed (learned global weights) | equal
+  gate: content           # content (counts + scores + content summaries) | count (counts only) | user (one weight vector per user: ensemble, family acc)
+                          # | rule (g_L = sigmoid(a - b log(1+n_i))) | fixed (learned global weights) | equal
   fusion: score           # score (sum of gated branch scores) | representation (gate over branch vectors, one scorer)
   text_quality: true      # include q_i = log(1 + #tokens of item text) in the availability features
   weight_floor: 0.0       # minimum gate weight per branch (gate weights sum to 1)
   psi_dim: 16             # size of the content summaries psi_i, psi_u fed to the gate
   gate_hidden: 64
   gcn_layers: 3           # LightGCN propagation layers
-  mamba: {layers: 2, d_state: 16, d_conv: 4, expand: 2}
   sasrec: {layers: 2, heads: 2}
   gru: {layers: 1}
 
@@ -92,7 +93,8 @@ train:
   weight_decay: 0.0
   clip: 5.0               # gradient-norm clipping
   patience: 5             # early stopping on warm-validation NDCG@10
-  n_neg: 100              # negatives per positive
+  loss: sampled           # sampled (softmax over positive + n_neg negatives) | full (softmax over ALL training items; needs the user-level gate for AFHE)
+  n_neg: 100              # negatives per positive (loss: sampled)
   neg_uniform_mix: 0.5    # share of uniform negatives; the rest is stratified over popularity segments
   p_cold: 0.2             # simulated cold start: probability an item's ID/graph evidence is masked for a training step
   p_hist: 0.1             # probability a history item's ID embedding is masked
@@ -100,12 +102,12 @@ train:
   lambda_aux: 0.3         # weight of the auxiliary losses of each single branch
   lambda_entropy: 0.0     # gate entropy regulariser
   seeds: [1, 2, 3, 4, 5]  # final runs
-  variants: [popularity, gru4rec, sasrec, mamba4rec, lightgcn, content_only, concat_fusion, afhe, a1_count_gate, a2_no_cold_sim, a3_no_aux_loss,
-             a4_no_semantic, a5_no_graph, a6_id_only_seq, a7_repr_fusion, a8_fixed_weights, a9_rule_gate, a10_sasrec_encoder, a11_no_edge_dropout,
-             a12_no_text_quality, a13_df128]   # `python -m afhe train` trains all of them (ablations use AFHE's tuned hyper-parameters)
+  variants: [popularity, gru4rec, sasrec, lightgcn, content_only, concat_fusion, afhe, a1_count_gate, a2_no_cold_sim, a3_no_aux_loss,
+             a4_no_semantic, a5_no_graph, a6_id_only_seq, a7_repr_fusion, a8_fixed_weights, a9_rule_gate, a10_gru_encoder, a11_no_edge_dropout,
+             a12_no_text_quality, a13_df128, afhe_acc, acc_no_text, acc_no_graph, acc_equal_gate]   # `python -m afhe train` trains all of them (ablations use AFHE's tuned hyper-parameters)
 tune:
   trials: 6               # random-search trials per model (same budget for every model, validation only)
-  models: [gru4rec, sasrec, mamba4rec, lightgcn, content_only, concat_fusion, a8_fixed_weights, a9_rule_gate, afhe]   # tuned individually
+  models: [gru4rec, sasrec, lightgcn, content_only, concat_fusion, a8_fixed_weights, a9_rule_gate, afhe, afhe_acc]   # tuned individually
   space:                  # sampled values; a model only uses the keys that apply to it
     lr: [0.0003, 0.001, 0.003]
     weight_decay: [0.0, 0.00001]
@@ -116,6 +118,7 @@ tune:
     lambda_aux: [0.1, 0.3, 1.0]
     lambda_entropy: [0.0, 0.01, 0.05]
     weight_floor: [0.0, 0.02]
+    loss: [sampled, full]    # only for models that can afford the full softmax (seq, lightgcn); acc pins it
 
 # ------------------------------------------------------------------------------------------------------
 # STAGE 6  eval      (thesis 7.12-7.13)     python -m afhe eval         full ranking over ALL items (history excluded), never sampled
@@ -132,7 +135,7 @@ stats:
   bootstrap: 10000        # paired bootstrap resamples over users
   alpha: 0.05
   delta_rel: 0.01         # non-inferiority margin: allowed relative NDCG@10 loss overall (fix it BEFORE looking at test results)
-  best_baseline_from: [gru4rec, sasrec, mamba4rec, lightgcn, content_only, concat_fusion, a8_fixed_weights, a9_rule_gate]   # best chosen on validation
+  best_baseline_from: [gru4rec, sasrec, lightgcn, content_only, concat_fusion, a8_fixed_weights, a9_rule_gate]   # best chosen on validation
 
 # ------------------------------------------------------------------------------------------------------
 # STAGE 8  analyze   (thesis 7.15-7.16)     python -m afhe analyze      gate analysis, ablation table, efficiency
@@ -140,7 +143,7 @@ stats:
 analysis:
   gate_bins: 8            # bins of log(1+n_i) for the gate-vs-count curve
   ablations: [a1_count_gate, a2_no_cold_sim, a3_no_aux_loss, a4_no_semantic, a5_no_graph, a6_id_only_seq, a7_repr_fusion, a8_fixed_weights,
-              a9_rule_gate, a10_sasrec_encoder, a11_no_edge_dropout, a12_no_text_quality, a13_df128]
+              a9_rule_gate, a10_gru_encoder, a11_no_edge_dropout, a12_no_text_quality, a13_df128]
 
 # ------------------------------------------------------------------------------------------------------
 # STAGE 9  report    (browser)              python -m afhe report
@@ -171,7 +174,7 @@ profiles:
     model.d_f: 16
     model.psi_dim: 4
     model.gate_hidden: 16
-    model.mamba.layers: 1
+    model.sasrec.layers: 1
     eval.batch_users: 32
     tune.trials: 2
     tune.space.d_f: [16, 32]   # must not exceed the 64-dim hash embeddings
@@ -212,9 +215,8 @@ variants:
   popularity:        {family: popularity}
   gru4rec:           {family: seq, set: {model.encoder: gru, model.seq_input: id}}
   sasrec:            {family: seq, set: {model.encoder: sasrec, model.seq_input: id}}
-  mamba4rec:         {family: seq, set: {model.encoder: mamba, model.seq_input: id}}
   lightgcn:          {family: lightgcn}
-  content_only:      {family: seq, set: {model.encoder: mamba, model.seq_input: text}}   # text-embedding sequence model, no ID embeddings
+  content_only:      {family: seq, set: {model.seq_input: text}}   # text-embedding sequence model, no ID embeddings
   concat_fusion:     {family: concat}                                                      # concatenate [text, sequence, graph] -> one scorer
   # ---- proposed model and ablations (thesis 7.16) -------------------------------------------------------
   afhe:                {family: afhe}                                                                  # A0
@@ -227,7 +229,14 @@ variants:
   a7_repr_fusion:      {family: afhe, set: {model.fusion: representation}}                             # representation-level fusion
   a8_fixed_weights:    {family: afhe, set: {model.gate: fixed}}                                        # = tuned global fixed-weight baseline
   a9_rule_gate:        {family: afhe, set: {model.gate: rule}}                                         # = count-rule gate baseline
-  a10_sasrec_encoder:  {family: afhe, set: {model.encoder: sasrec}}                                    # other sequence encoder
+  a10_gru_encoder:     {family: afhe, set: {model.encoder: gru}}                                        # other sequence encoder
   a11_no_edge_dropout: {family: afhe, set: {train.edge_dropout: 0.0}}
   a12_no_text_quality: {family: afhe, set: {model.text_quality: false}}
   a13_df128:           {family: afhe, set: {model.d_f: 128}}
+
+  # ---- accuracy-focused hybrid: the three evidences used ONLY to beat the baselines on overall accuracy -------------------
+  #      no simulated cold start, no item-count / cold features, no stratified negatives, tuned on warm validation NDCG@10 only
+  afhe_acc:          {family: acc, set: {model.gate: user, train.loss: full, train.p_cold: 0.0, train.p_hist: 0.0, train.lambda_entropy: 0.0}}
+  acc_no_text:       {family: acc, set: {model.gate: user, train.loss: full, train.p_cold: 0.0, train.p_hist: 0.0, train.lambda_entropy: 0.0, model.branches: [M, G], model.seq_input: id}}
+  acc_no_graph:      {family: acc, set: {model.gate: user, train.loss: full, train.p_cold: 0.0, train.p_hist: 0.0, train.lambda_entropy: 0.0, model.branches: [L, M]}}
+  acc_equal_gate:    {family: acc, set: {model.gate: equal, train.loss: full, train.p_cold: 0.0, train.p_hist: 0.0, train.lambda_entropy: 0.0}}

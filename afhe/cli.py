@@ -28,7 +28,7 @@ def cmd_status(cfg, db):
     print(f"profile {cfg.profile} | database {os.path.abspath(db.path)} ({os.path.getsize(db.path) / 1e6:.1f} MB)")
     for s in STAGE_ORDER:
         r = db.stage_get(s)
-        print(f"  {s:9s} {(r['status'] if r else 'pending'):8s} {(r['finished'] if r else ''):20s} {_stage_line(s, db.stage_info(s)) if r else ''}")
+        print(f"  {s:9s} {(r['status'] if r else 'pending'):8s} {(r['finished'] if r else ''):20s} {(str(int(r['seconds'])) + 's') if r else '':>7s}  {_stage_line(s, db.stage_info(s)) if r else ''}")
 
 
 def cmd_config(cfg):

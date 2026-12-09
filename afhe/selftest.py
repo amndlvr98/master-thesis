@@ -48,8 +48,8 @@ def check(db, cfg):
     return n, p
 
 
-VARIANTS = ["popularity", "gru4rec", "sasrec", "mamba4rec", "lightgcn", "content_only", "concat_fusion", "afhe", "a1_count_gate",
-            "a4_no_semantic", "a5_no_graph", "a7_repr_fusion", "a8_fixed_weights", "a9_rule_gate"]
+VARIANTS = ["popularity", "gru4rec", "sasrec", "lightgcn", "content_only", "concat_fusion", "afhe", "a1_count_gate", "a4_no_semantic", "a5_no_graph",
+            "a7_repr_fusion", "a8_fixed_weights", "a9_rule_gate", "afhe_acc", "acc_no_text", "acc_no_graph", "acc_equal_gate"]
 
 
 def models(db, cfg, sets):
@@ -64,7 +64,7 @@ def models(db, cfg, sets):
     assert {r["variant"] for r in rows} == set(VARIANTS), "a variant has no final run"
     assert all(np.isfinite(r["val_warm"]) and np.isfinite(r["val_cold"]) for r in rows), "non-finite validation score"
     assert db.scalar("SELECT COUNT(*) FROM models") == sum(1 for r in rows if r["n_params"]), "stored model weights missing"
-    for v in ("afhe", "a7_repr_fusion"):  # a stored model must reproduce its validation score
+    for v in ("afhe", "a7_repr_fusion", "afhe_acc"):  # a stored model must reproduce its validation score
         rid = db.scalar("SELECT id FROM runs WHERE variant=? AND kind='final'", (v,))
         model, c = S.restore(db, rid, data)
         got, want = S._val(model, data, c, "cpu")["warm"], db.scalar("SELECT val_warm FROM runs WHERE id=?", (rid,))
@@ -75,6 +75,7 @@ def models(db, cfg, sets):
 
 
 def run():
+    os.environ["AFHE_NO_BAR"] = "1"
     tmp = tempfile.mkdtemp(prefix="afhe_selftest_")
     try:
         t0 = time.time()

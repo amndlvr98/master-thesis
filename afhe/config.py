@@ -5,7 +5,7 @@ import yaml
 
 CONFIG_PATH = "configs/config.yaml"
 TEXT_FIELDS = ("title", "brand", "categories", "description")  # thesis 6.5: no review- or behaviour-derived fields
-FAMILIES = ("popularity", "seq", "lightgcn", "concat", "afhe")
+FAMILIES = ("popularity", "seq", "lightgcn", "concat", "afhe", "acc")
 
 
 class Cfg(dict):
@@ -100,9 +100,10 @@ def validate(cfg):
     s = p.segments
     assert 0 < s.few_max < s.tail_max < s.mid_max, "protocol.segments must satisfy 0 < few_max < tail_max < mid_max"
     assert e.max_seq_length > 0 and e.batch_size > 0, "embed.max_seq_length / batch_size must be positive"
-    assert m.encoder in ("mamba", "sasrec", "gru"), f"model.encoder={m.encoder!r}"
+    assert m.encoder in ("sasrec", "gru"), f"model.encoder={m.encoder!r}"
     assert m.seq_input in ("id_text", "id", "text"), f"model.seq_input={m.seq_input!r}"
-    assert m.gate in ("content", "count", "rule", "fixed", "equal"), f"model.gate={m.gate!r}"
+    assert m.gate in ("content", "count", "user", "rule", "fixed", "equal"), f"model.gate={m.gate!r}"
+    assert t.loss in ("sampled", "full"), f"train.loss={t.loss!r}"
     assert m.fusion in ("score", "representation"), f"model.fusion={m.fusion!r}"
     assert m.branches and set(m.branches) <= {"L", "M", "G"}, f"model.branches={m.branches!r} must be a subset of L, M, G"
     assert 0 <= m.weight_floor < 1 / len(m.branches), "model.weight_floor must be in [0, 1/#branches)"
