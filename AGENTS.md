@@ -1,7 +1,7 @@
 # AGENTS.md - rules for any AI assistant working on this repo
 
 Spec: `docs/PROPOSAL.md` (the thesis). Code: package `afhe/`, one module per stage, numbered like the thesis procedure:
-`s1_data` -> `s2_protocol` -> `s3_embed` -> models + `s5_train` -> `s6_eval` -> `s7_stats` -> `s8_analyze` -> `s9_report`. CLI: `python -m afhe <command>`.
+`s1_data` -> `s2_protocol` -> `s3_embed` -> models + `s5_train` -> `s6_eval` -> `s7_analyze` -> `s8_stats` -> `s9_report`. CLI: `python -m afhe <command>`.
 
 ## Rules
 1. Deliver changes as numbered git patches (`git am`); minimum tokens, minimum code; no duplicated logic; comments explain WHY and cite the thesis section.

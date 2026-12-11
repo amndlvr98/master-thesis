@@ -4,7 +4,7 @@ import hashlib, io, json, os, sqlite3, time
 from contextlib import contextmanager
 import numpy as np
 
-STAGE_ORDER = ("data", "protocol", "embed", "tune", "train", "eval", "stats", "analyze")  # a finished stage makes later ones stale
+STAGE_ORDER = ("data", "protocol", "embed", "tune", "train", "eval", "analyze", "stats")  # a finished stage makes later ones stale
 
 MIGRATIONS = [
     """
@@ -27,6 +27,18 @@ MIGRATIONS = [
     CREATE TABLE epochs(run_id INTEGER, epoch INTEGER, loss REAL, val_warm REAL, val_cold REAL, seconds REAL, PRIMARY KEY(run_id, epoch));
     CREATE TABLE models(run_id INTEGER PRIMARY KEY, bytes INTEGER, data BLOB);
     CREATE TABLE best_hp(variant TEXT PRIMARY KEY, hp TEXT, objective REAL, trials INTEGER, data_id TEXT);
+    """,
+    """
+    CREATE TABLE ranks(run_id INTEGER, split TEXT, idx BLOB, ranks BLOB, PRIMARY KEY(run_id, split));
+    CREATE TABLE metrics(run_id INTEGER, split TEXT, segment TEXT, metric TEXT, value REAL, n INTEGER);
+    CREATE INDEX ix_metrics ON metrics(run_id, split, segment, metric);
+    CREATE TABLE gate(run_id INTEGER, grp TEXT, key TEXT, g_l REAL, g_m REAL, g_g REAL, var_l REAL, var_m REAL, var_g REAL, entropy REAL, n INTEGER);
+    CREATE TABLE gate_items(run_id INTEGER PRIMARY KEY, branches TEXT, data BLOB);
+    CREATE TABLE efficiency(variant TEXT PRIMARY KEY, run_id INTEGER, n_params INTEGER, train_sec_epoch REAL, ms_per_1000_pairs REAL,
+                            ms_per_user_full REAL, gpu_mb REAL, device TEXT);
+    CREATE TABLE tests(id INTEGER PRIMARY KEY, endpoint TEXT, family TEXT, model TEXT, baseline TEXT, metric TEXT, segment TEXT, n INTEGER,
+                       estimate REAL, ci_lo REAL, ci_hi REAL, p REAL, p_holm REAL, verdict TEXT, detail TEXT, data_id TEXT);
+    CREATE TABLE hypotheses(id TEXT PRIMARY KEY, statement TEXT, verdict TEXT, evidence TEXT, data_id TEXT);
     """,
 ]
 

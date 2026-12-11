@@ -48,7 +48,7 @@ def check(db, cfg):
     return n, p
 
 
-VARIANTS = ["popularity", "gru4rec", "sasrec", "lightgcn", "content_only", "concat_fusion", "afhe", "a1_count_gate", "a4_no_semantic", "a5_no_graph",
+VARIANTS = ["popularity", "gru4rec", "sasrec", "sasrec_text", "lightgcn", "content_only", "concat_fusion", "afhe", "a1_count_gate", "a4_no_semantic", "a5_no_graph",
             "a7_repr_fusion", "a8_fixed_weights", "a9_rule_gate", "afhe_acc", "acc_no_text", "acc_no_graph", "acc_equal_gate"]
 
 
@@ -74,6 +74,26 @@ def models(db, cfg, sets):
     print(f"  models trained and restored in {time.time() - t0:.0f}s")
 
 
+def post(db, cfg):
+    """Stages 6-8 on the trained synthetic runs: evaluation, gate analysis + efficiency, statistics."""
+    from . import s6_eval, s7_analyze, s8_stats
+    q = lambda s: Logger(db, s, quiet=True)
+    s6_eval.run(cfg, db, q("eval"))
+    s7_analyze.run(cfg, db, q("analyze"))
+    s8_stats.run(cfg, db, q("stats"))
+    n_runs = db.scalar("SELECT COUNT(*) FROM runs WHERE kind='final'")
+    assert db.scalar("SELECT COUNT(DISTINCT run_id) FROM ranks") == n_runs, "ranks missing for some runs"
+    assert db.scalar("SELECT COUNT(*) FROM gate WHERE grp='segment'") > 0, "no gate statistics"
+    assert db.scalar("SELECT COUNT(*) FROM efficiency") == len(VARIANTS), "efficiency missing for some variants"
+    assert db.scalar("SELECT COUNT(*) FROM hypotheses") == 7, "hypotheses missing"
+    assert all(0 <= r[0] <= 1 for r in db.all("SELECT p_holm FROM tests WHERE p_holm IS NOT NULL")), "invalid Holm p-value"
+    assert db.scalar("SELECT COUNT(*) FROM tests WHERE endpoint IN ('P1','P2','P3','P4','ACC1','ACC3')") == 6, "primary / accuracy endpoints missing"
+    print("  test-set NDCG@10 (synthetic data, meaningless values - only the pipeline is checked):")
+    for r in db.all("SELECT r.variant, m1.value AS a, m2.value AS s FROM runs r JOIN metrics m1 ON m1.run_id = r.id AND m1.segment='all' AND m1.metric='ndcg@10' "
+                    "LEFT JOIN metrics m2 ON m2.run_id = r.id AND m2.segment='sparse' AND m2.metric='ndcg@10' WHERE r.kind='final' ORDER BY r.id"):
+        print(f"    {r['variant']:17s} all {r['a']:.4f}  sparse {r['s'] if r['s'] is not None else float('nan'):.4f}")
+
+
 def run():
     os.environ["AFHE_NO_BAR"] = "1"
     tmp = tempfile.mkdtemp(prefix="afhe_selftest_")
@@ -92,6 +112,7 @@ def run():
         try:
             import torch  # noqa: F401
             models(db, cfg, sets)
+            post(db, cfg)
         except ImportError:
             print("  torch not installed: model checks skipped")
         print(f"\nSELFTEST OK ({time.time() - t0:.1f}s): {n} items, {p.n_users} users, train {len(p.train)} / val {len(p.val)} / test {len(p.test)}, "

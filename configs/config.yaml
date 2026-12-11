@@ -102,12 +102,12 @@ train:
   lambda_aux: 0.3         # weight of the auxiliary losses of each single branch
   lambda_entropy: 0.0     # gate entropy regulariser
   seeds: [1, 2, 3, 4, 5]  # final runs
-  variants: [popularity, gru4rec, sasrec, lightgcn, content_only, concat_fusion, afhe, a1_count_gate, a2_no_cold_sim, a3_no_aux_loss,
+  variants: [popularity, gru4rec, sasrec, sasrec_text, lightgcn, content_only, concat_fusion, afhe, a1_count_gate, a2_no_cold_sim, a3_no_aux_loss,
              a4_no_semantic, a5_no_graph, a6_id_only_seq, a7_repr_fusion, a8_fixed_weights, a9_rule_gate, a10_gru_encoder, a11_no_edge_dropout,
              a12_no_text_quality, a13_df128, afhe_acc, acc_no_text, acc_no_graph, acc_equal_gate]   # `python -m afhe train` trains all of them (ablations use AFHE's tuned hyper-parameters)
 tune:
   trials: 6               # random-search trials per model (same budget for every model, validation only)
-  models: [gru4rec, sasrec, lightgcn, content_only, concat_fusion, a8_fixed_weights, a9_rule_gate, afhe, afhe_acc]   # tuned individually
+  models: [gru4rec, sasrec, sasrec_text, lightgcn, content_only, concat_fusion, a8_fixed_weights, a9_rule_gate, afhe, afhe_acc]   # tuned individually
   space:                  # sampled values; a model only uses the keys that apply to it
     lr: [0.0003, 0.001, 0.003]
     weight_decay: [0.0, 0.00001]
@@ -121,29 +121,37 @@ tune:
     loss: [sampled, full]    # only for models that can afford the full softmax (seq, lightgcn); acc pins it
 
 # ------------------------------------------------------------------------------------------------------
-# STAGE 6  eval      (thesis 7.12-7.13)     python -m afhe eval         full ranking over ALL items (history excluded), never sampled
+# STAGE 6  eval      (thesis 7.12-7.13)     python -m afhe eval         full ranking over ALL items (history excluded), never sampled; stores ranks + metrics
 # ------------------------------------------------------------------------------------------------------
 eval:
   ks: [10, 20]            # cut-offs of NDCG / Recall (MRR is overall)
   batch_users: 64         # users scored per batch (memory: batch x n_items)
-  n_test_users: null      # null = all test users
+  n_test_users: null      # null = all test users (a fixed random subset otherwise; cost = users x items x model)
 
 # ------------------------------------------------------------------------------------------------------
-# STAGE 7  stats     (thesis 7.14)          python -m afhe stats
-# ------------------------------------------------------------------------------------------------------
-stats:
-  bootstrap: 10000        # paired bootstrap resamples over users
-  alpha: 0.05
-  delta_rel: 0.01         # non-inferiority margin: allowed relative NDCG@10 loss overall (fix it BEFORE looking at test results)
-  best_baseline_from: [gru4rec, sasrec, lightgcn, content_only, concat_fusion, a8_fixed_weights, a9_rule_gate]   # best chosen on validation
-
-# ------------------------------------------------------------------------------------------------------
-# STAGE 8  analyze   (thesis 7.15-7.16)     python -m afhe analyze      gate analysis, ablation table, efficiency
+# STAGE 7  analyze   (thesis 7.15-7.16)     python -m afhe analyze      gate analysis + efficiency
 # ------------------------------------------------------------------------------------------------------
 analysis:
+  gate_models: [afhe, a1_count_gate, a9_rule_gate, afhe_acc]   # variants whose gate is analysed (per segment, vs log count, history length, text quality)
+  gate_users: 500         # test users used for the gate analysis (all items are scored for each of them)
   gate_bins: 8            # bins of log(1+n_i) for the gate-vs-count curve
   ablations: [a1_count_gate, a2_no_cold_sim, a3_no_aux_loss, a4_no_semantic, a5_no_graph, a6_id_only_seq, a7_repr_fusion, a8_fixed_weights,
-              a9_rule_gate, a10_gru_encoder, a11_no_edge_dropout, a12_no_text_quality, a13_df128]
+              a9_rule_gate, a10_gru_encoder, a11_no_edge_dropout, a12_no_text_quality, a13_df128]    # compared with A0 = afhe in the stats stage
+  acc_ablations: [acc_no_text, acc_no_graph, acc_equal_gate]                                          # compared with afhe_acc
+
+# ------------------------------------------------------------------------------------------------------
+# STAGE 8  stats     (thesis 7.14)          python -m afhe stats
+#   P1 Sparse NDCG@10, P2 Cold NDCG@10 (paired-bootstrap superiority of AFHE vs the best baseline), P3 overall NDCG@10 (non-inferiority),
+#   Holm correction over P1-P3, P4 Spearman(log(1+n_i), g_L); ACC1-ACC3: accuracy of afhe_acc vs the best baseline (Holm over ACC1-ACC3).
+#   Everything else is exploratory. The best baseline is chosen on VALIDATION.
+# ------------------------------------------------------------------------------------------------------
+stats:
+  bootstrap: 10000        # paired bootstrap resamples over users (per-user metrics averaged over seeds)
+  alpha: 0.05
+  delta_rel: 0.01         # non-inferiority margin: allowed relative NDCG@10 loss overall (fix it BEFORE looking at test results)
+  best_baseline_from: [gru4rec, sasrec, sasrec_text, lightgcn, content_only, concat_fusion, a8_fixed_weights, a9_rule_gate]   # pool for P1-P3
+  single_branch: [gru4rec, sasrec, sasrec_text, lightgcn, content_only]      # H2: best single-branch model
+  acc_baselines: [gru4rec, sasrec, sasrec_text, lightgcn, content_only, concat_fusion]                      # pool for ACC1-ACC3
 
 # ------------------------------------------------------------------------------------------------------
 # STAGE 9  report    (browser)              python -m afhe report
@@ -215,6 +223,7 @@ variants:
   popularity:        {family: popularity}
   gru4rec:           {family: seq, set: {model.encoder: gru, model.seq_input: id}}
   sasrec:            {family: seq, set: {model.encoder: sasrec, model.seq_input: id}}
+  sasrec_text:       {family: seq, set: {model.encoder: sasrec, model.seq_input: id_text}}   # SASRec with ID + text input (H1)
   lightgcn:          {family: lightgcn}
   content_only:      {family: seq, set: {model.seq_input: text}}   # text-embedding sequence model, no ID embeddings
   concat_fusion:     {family: concat}                                                      # concatenate [text, sequence, graph] -> one scorer

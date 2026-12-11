@@ -8,7 +8,8 @@ from .log import Logger
 STAGES = {"data": s1_data, "protocol": s2_protocol, "embed": s3_embed}
 COMMANDS = {"data": "stage 1: raw reviews -> filtered interactions, items, item text", "protocol": "stage 2: split, cold items, segments",
             "embed": "stage 3: frozen text embeddings", "prepare": "stages 1-3", "tune": "stage 5: equal-budget hyper-parameter search (validation)",
-            "train": "stage 5: final runs (variants x seeds), weights stored in the database", "status": "what is done / stale",
+            "train": "stage 5: final runs (variants x seeds), weights stored in the database", "eval": "stage 6: full-ranking evaluation of all final runs",
+            "analyze": "stage 7: gate analysis + efficiency", "stats": "stage 8: endpoints P1-P4, accuracy endpoints, hypotheses H1-H7", "status": "what is done / stale",
             "config": "show the resolved configuration", "doctor": "check the environment", "selftest": "end-to-end check on synthetic data"}
 
 
@@ -17,7 +18,10 @@ def _stage_line(name, info):
          "protocol": lambda i: f"train={i['train_users']:,} val={i['val_instances']:,} test={i['test_instances']:,} sparse test {i['sparse_test_pct']}%",
          "embed": lambda i: f"{i['model']} dim={i['dim']} truncated {i['truncated_pct']}%",
          "tune": lambda i: f"{len(i['models'])} models tuned: " + ", ".join(f"{k} {v['objective']}" for k, v in list(i['models'].items())[:4]) + " ...",
-         "train": lambda i: f"{i['runs']} final runs for {len(i['variants'])} variants"}.get(name)
+         "train": lambda i: f"{i['runs']} final runs for {len(i['variants'])} variants",
+         "eval": lambda i: f"{i['runs_total']} runs, {i['test_users']:,} test users, ks={i['ks']}",
+         "analyze": lambda i: f"gate statistics for {i['gate_runs']} runs, efficiency of {i['efficiency_variants']} variants",
+         "stats": lambda i: f"{i['tests']} tests, best baseline {i['best_baseline']}, " + ", ".join(f"{k} {v.split()[0]}" for k, v in i["hypotheses"].items())}.get(name)
     try:
         return f(info) if f else ""
     except KeyError:
@@ -117,6 +121,15 @@ def main(argv=None):
             return cmd_status(cfg, db)
         if args.cmd in ("tune", "train"):
             return cmd_models(args, cfg, db)
+        if args.cmd in ("eval", "analyze", "stats"):
+            from . import s6_eval, s7_analyze, s8_stats
+            log = Logger(db, args.cmd)
+            try:
+                {"eval": s6_eval, "analyze": s7_analyze, "stats": s8_stats}[args.cmd].run(cfg, db, log, args.force)
+            except (AssertionError, FileNotFoundError, KeyError) as e:
+                log.error(str(e))
+                sys.exit(1)
+            return
         for name in (["data", "protocol", "embed"] if args.cmd == "prepare" else [args.cmd]):
             log = Logger(db, name)
             try:
