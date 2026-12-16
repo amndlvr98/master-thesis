@@ -9,7 +9,8 @@ STAGES = {"data": s1_data, "protocol": s2_protocol, "embed": s3_embed}
 COMMANDS = {"data": "stage 1: raw reviews -> filtered interactions, items, item text", "protocol": "stage 2: split, cold items, segments",
             "embed": "stage 3: frozen text embeddings", "prepare": "stages 1-3", "tune": "stage 5: equal-budget hyper-parameter search (validation)",
             "train": "stage 5: final runs (variants x seeds), weights stored in the database", "eval": "stage 6: full-ranking evaluation of all final runs",
-            "analyze": "stage 7: gate analysis + efficiency", "stats": "stage 8: endpoints P1-P4, accuracy endpoints, hypotheses H1-H7", "status": "what is done / stale",
+            "analyze": "stage 7: gate analysis + efficiency", "stats": "stage 8: endpoints P1-P4, accuracy endpoints, hypotheses H1-H7",
+            "report": "stage 9: results report in the browser (from the database)", "status": "what is done / stale",
             "config": "show the resolved configuration", "doctor": "check the environment", "selftest": "end-to-end check on synthetic data"}
 
 
@@ -65,6 +66,24 @@ def cmd_models(args, cfg, db):
         db.stage_finish(args.cmd, C.fingerprint(cfg, "model", "train", "tune", extra=data.id), time.time() - t0, info)
 
 
+def cmd_report(args, cfg):
+    from . import s9_report
+    if not os.path.exists(db_path(cfg)):
+        sys.exit(f"no database for profile {cfg.profile} ({os.path.abspath(db_path(cfg))}); run  python -m afhe prepare  first")
+    if args.export or args.markdown:
+        db = Db(db_path(cfg))
+        rep = s9_report.Report(db)
+        page = rep.page()
+        if args.export:
+            open(args.export, "w", encoding="utf-8").write(page)
+            print(f"wrote {args.export} ({os.path.getsize(args.export) / 1e3:.0f} kB)")
+        if args.markdown:
+            open(args.markdown, "w", encoding="utf-8").write(rep.markdown())
+            print(f"wrote {args.markdown}")
+        return db.close()
+    s9_report.serve(cfg, cfg.report.host, args.port or cfg.report.port, not args.no_open)
+
+
 def cmd_doctor(args):
     import importlib, platform
     print(f"python {platform.python_version()} | {platform.platform()} | cpu cores {os.cpu_count()}")
@@ -100,6 +119,11 @@ def main(argv=None):
     common.add_argument("--force", action="store_true", help="redo the stage even if it is up to date")
     for name, text in COMMANDS.items():
         sub.add_parser(name, parents=[common], help=text)
+    rp = sub.choices["report"]
+    rp.add_argument("--port", type=int, help="default: report.port")
+    rp.add_argument("--no-open", action="store_true", help="do not open the browser")
+    rp.add_argument("--export", metavar="FILE", help="write one self-contained HTML file instead of serving")
+    rp.add_argument("--markdown", metavar="FILE", help="write the tables as Markdown (for the thesis) instead of serving")
     args = ap.parse_args(argv)
     if args.cmd == "doctor":
         return cmd_doctor(args)
@@ -114,6 +138,8 @@ def main(argv=None):
         return cmd_config(cfg)
     if args.cmd == "status" and not os.path.exists(db_path(cfg)):
         return print(f"profile {cfg.profile}: no database yet ({os.path.abspath(db_path(cfg))}); run  python -m afhe prepare")
+    if args.cmd == "report":
+        return cmd_report(args, cfg)
     db = Db(db_path(cfg))
     db.save_config(cfg)
     try:

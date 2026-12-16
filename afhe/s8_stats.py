@@ -168,7 +168,7 @@ def run(cfg, db, log, force=False):
         p4["verdict"] = "negative correlation" if p4["ci_hi"] < 0 else "not shown"
         tests.append(p4)
         g_cold = db.scalar("SELECT AVG(g.g_g) FROM gate g JOIN runs r ON r.id = g.run_id WHERE r.variant='afhe' AND r.data_id=? AND g.grp='segment' AND g.key='cold'", (data.id,))
-        log.info(f"P4: Spearman {est:+.3f} [{p4['ci_lo']:+.3f}, {p4['ci_hi']:+.3f}] | mean g_G on cold items: {g_cold}")
+        log.info(f"P4: Spearman {est:+.3f} [{p4['ci_lo']:+.3f}, {p4['ci_hi']:+.3f}] | mean g_G on cold items: {g_cold if g_cold is None else round(g_cold, 3)}")
     # ---- accuracy model (ACC1-ACC3)
     acc_ts = []
     if have("afhe_acc"):
@@ -219,7 +219,7 @@ def run(cfg, db, log, force=False):
     else:
         H("H4", "Relative gains over the best baseline are larger on Cold and Few items than on Head items", None, None)
     H("H5", "The gate shifts weight to semantic evidence as interactions decrease (P4 < 0) and g_G on Cold items is <= 0.05", None if p4 is None else (p4["ci_hi"] < 0 and (g_cold or 1) <= 0.05),
-      p4 and f"Spearman {p4['estimate']:+.3f} [{p4['ci_lo']:+.3f}, {p4['ci_hi']:+.3f}], mean g_G cold {g_cold}")
+      p4 and f"Spearman {p4['estimate']:+.3f} [{p4['ci_lo']:+.3f}, {p4['ci_hi']:+.3f}], mean g_G cold {g_cold if g_cold is None else round(g_cold, 3)}")
     r = pair("afhe", "a1_count_gate")
     H("H6", "The content-aware gate beats the count-only gate on Sparse items", None if r is None else r["ci_lo"] > 0, r and f"diff {r['estimate']:+.4f} [{r['ci_lo']:+.4f}, {r['ci_hi']:+.4f}]")
     p3 = next((t for t in tests if t["endpoint"] == "P3"), None)
