@@ -25,6 +25,8 @@ compute:
   threads: 0              # CPU threads for PyTorch (0 = default)
   gpu_mem_fraction: null  # cap on GPU memory (e.g. 0.8); null = none
   accum_steps: 1          # gradient accumulation: effective batch = train.batch_size x accum_steps
+  isolate: true           # run every tuning trial / final run in its own process: a crash (out of memory, native error) cannot take the whole stage down
+  retries: 2              # an isolated job that crashes is retried this often, continuing from its last epoch checkpoint
 
 # ------------------------------------------------------------------------------------------------------
 # STAGE 1  data      (thesis 6.1, 6.5)      python -m afhe data

@@ -1,5 +1,5 @@
 """Command line:  python -m afhe <command> [--profile P] [--variant V] [--set k=v ...] [--force]"""
-import argparse, os, sys, time
+import argparse, faulthandler, json, os, subprocess, sys, time
 from . import config as C
 from . import s1_data, s2_protocol, s3_embed
 from .db import STAGE_ORDER, Db, db_path
@@ -10,7 +10,7 @@ COMMANDS = {"data": "stage 1: raw reviews -> filtered interactions, items, item 
             "embed": "stage 3: frozen text embeddings", "prepare": "stages 1-3", "tune": "stage 5: equal-budget hyper-parameter search (validation)",
             "train": "stage 5: final runs (variants x seeds), weights stored in the database", "eval": "stage 6: full-ranking evaluation of all final runs",
             "analyze": "stage 7: gate analysis + efficiency", "stats": "stage 8: endpoints P1-P4, accuracy endpoints, hypotheses H1-H7",
-            "report": "stage 9: results report in the browser (from the database)", "status": "what is done / stale",
+            "report": "stage 9: results report in the browser (from the database)", "fit": "(internal) one training job in its own process", "status": "what is done / stale",
             "config": "show the resolved configuration", "doctor": "check the environment", "selftest": "end-to-end check on synthetic data"}
 
 
@@ -45,19 +45,28 @@ def cmd_config(cfg):
         print(f"  {k} = {v}")
 
 
+def make_spawn(args):
+    """Callable that runs one job in a fresh Python process with the same config / profile / overrides."""
+    def spawn(variant, job):
+        cmd = [sys.executable, "-m", "afhe", "fit", "--config", args.config, "--variant", variant, "--job", json.dumps(job)]
+        cmd += (["--profile", args.profile] if args.profile else []) + (["--set", *args.set] if args.set else [])
+        return subprocess.run(cmd).returncode == 0
+    return spawn
+
+
 def cmd_models(args, cfg, db):
     """Stage 5: tune / train. `--variant X` restricts the run to one variant."""
     from . import s5_train
     from .data import load_data
     log, cfg_of = Logger(db, args.cmd), lambda v: C.load(args.config, args.profile, v, args.set)
-    t0, full = time.time(), args.variant is None
+    t0, full, spawn = time.time(), args.variant is None, make_spawn(args) if cfg.compute.isolate else None
     names = [args.variant] if args.variant else (cfg.tune.models if args.cmd == "tune" else cfg.train.variants)
     try:
         data = load_data(db, cfg)
         if args.cmd == "tune":
-            info = {"models": s5_train.tune(cfg, cfg_of, db, log, data, names)}
+            info = {"models": s5_train.tune(cfg, cfg_of, db, log, data, names, spawn)}
         else:
-            s5_train.train(cfg, cfg_of, db, log, data, names, cfg.train.seeds)
+            s5_train.train(cfg, cfg_of, db, log, data, names, cfg.train.seeds, spawn)
             info = {"runs": db.scalar("SELECT COUNT(*) FROM runs WHERE kind='final' AND status='done' AND data_id=?", (data.id,)), "variants": names}
     except (AssertionError, FileNotFoundError, KeyError) as e:
         log.error(str(e))
@@ -119,11 +128,13 @@ def main(argv=None):
     common.add_argument("--force", action="store_true", help="redo the stage even if it is up to date")
     for name, text in COMMANDS.items():
         sub.add_parser(name, parents=[common], help=text)
+    sub.choices["fit"].add_argument("--job", required=True)
     rp = sub.choices["report"]
     rp.add_argument("--port", type=int, help="default: report.port")
     rp.add_argument("--no-open", action="store_true", help="do not open the browser")
     rp.add_argument("--export", metavar="FILE", help="write one self-contained HTML file instead of serving")
     rp.add_argument("--markdown", metavar="FILE", help="write the tables as Markdown (for the thesis) instead of serving")
+    faulthandler.enable()  # a native crash prints the Python stack instead of vanishing
     args = ap.parse_args(argv)
     if args.cmd == "doctor":
         return cmd_doctor(args)
@@ -145,6 +156,10 @@ def main(argv=None):
     try:
         if args.cmd == "status":
             return cmd_status(cfg, db)
+        if args.cmd == "fit":
+            from . import s5_train
+            from .data import load_data
+            return s5_train.run_job(cfg, db, Logger(db, f"fit {cfg.variant}"), load_data(db, cfg), json.loads(args.job))
         if args.cmd in ("tune", "train"):
             return cmd_models(args, cfg, db)
         if args.cmd in ("eval", "analyze", "stats"):

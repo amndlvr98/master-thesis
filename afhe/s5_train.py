@@ -118,8 +118,16 @@ def _params(model):
     return {k: v.detach().cpu().clone() for k, v in model.state_dict().items() if k in names}
 
 
-def fit(cfg, data, dev, seed, log=None, desc=""):
-    """Train one model; the best epoch (warm-validation NDCG@10, early stopping) is restored. Returns (model, info)."""
+def _save_ckpt(db, key, ep, model, opt, best, bad, info, spent):
+    buf = io.BytesIO()
+    torch.save({"model": _params(model), "opt": opt.state_dict(), "best": best, "bad": bad, "hist": info["history"], "best_epoch": info["best_epoch"], "ep": ep, "spent": spent}, buf)
+    db.run("INSERT OR REPLACE INTO ckpt(key, epoch, data) VALUES (?,?,?)", (key, ep, buf.getvalue()))
+    db.commit()
+
+
+def fit(cfg, data, dev, seed, log=None, desc="", db=None, key=None):
+    """Train one model; the best epoch (warm-validation NDCG@10, early stopping) is restored. With db + key, an epoch checkpoint is kept in the
+    database and an interrupted job continues from it. Returns (model, info)."""
     torch.manual_seed(seed)
     t, rng, t0 = cfg.train, np.random.default_rng(seed), time.time()
     model = build_model(cfg, data).to(dev)
@@ -130,9 +138,19 @@ def fit(cfg, data, dev, seed, log=None, desc=""):
         return model, {**info, "val_warm": v["warm"], "val_cold": v["cold"], "seconds": time.time() - t0}
     opt = torch.optim.Adam(params, lr=t.lr, weight_decay=t.weight_decay)
     inst, neg, N, sim = Instances(data.p, data.L), Negatives(data.p, t.neg_uniform_mix, seed), data.p.n_items, cfg.family in COLD_AWARE
-    best, bad, full = {"warm": -1.0, "cold": 0.0, "state": None}, 0, t.loss == "full"
+    best, bad, full, start, spent = {"warm": -1.0, "cold": 0.0, "state": None}, 0, t.loss == "full", 1, 0.0
     not_train = torch.from_numpy(data.p.counts[1:] == 0).to(dev)[None, :]   # full softmax runs over TRAINING items only (no held-out item identity leaks)
-    for ep in range(1, t.epochs + 1):
+    ck = db.one("SELECT data FROM ckpt WHERE key=?", (key,)) if db is not None and key else None
+    if ck is not None:
+        s = torch.load(io.BytesIO(ck["data"]), map_location=dev)
+        model.load_state_dict(s["model"], strict=False)
+        opt.load_state_dict(s["opt"])
+        best, bad, info["history"], info["best_epoch"], start, spent = s["best"], s["bad"], s["hist"], s["best_epoch"], s["ep"] + 1, s["spent"]
+        if log:
+            log.info(f"continuing from the epoch-{s['ep']} checkpoint")
+    for ep in range(start, t.epochs + 1):
+        if bad >= t.patience:
+            break
         e0, order, tot, nb = time.time(), rng.permutation(len(inst)), 0.0, 0
         model.train()
         opt.zero_grad()
@@ -163,17 +181,17 @@ def fit(cfg, data, dev, seed, log=None, desc=""):
         v = _val(model, data, cfg, dev)
         info["history"].append({"epoch": ep, "loss": tot / nb, "warm": v["warm"], "cold": v["cold"], "sec": time.time() - e0})
         if log:
-            spent = time.time() - t0
+            el = spent + time.time() - t0
             log.info(f"epoch {ep:2d}/{t.epochs} loss {tot / nb:.4f} | val NDCG@10 warm {v['warm']:.4f} cold {v['cold']:.4f} | {time.time() - e0:.0f}s, "
-                     f"elapsed {fmt_time(spent)}, at most {fmt_time(spent / ep * (t.epochs - ep))} left")
+                     f"elapsed {fmt_time(el)}, at most {fmt_time(el / ep * (t.epochs - ep))} left")
         if v["warm"] > best["warm"]:
             best, bad, info["best_epoch"] = {**v, "state": _params(model)}, 0, ep
         else:
             bad += 1
-            if bad >= t.patience:
-                break
+        if db is not None and key:
+            _save_ckpt(db, key, ep, model, opt, best, bad, info, spent + time.time() - t0)
     model.load_state_dict(best["state"], strict=False)
-    return model, {**info, "val_warm": best["warm"], "val_cold": best["cold"], "seconds": time.time() - t0}
+    return model, {**info, "val_warm": best["warm"], "val_cold": best["cold"], "seconds": spent + time.time() - t0}
 
 
 # ---------------------------------------------------------------- storage
@@ -211,29 +229,36 @@ def restore(db, run_id, data, dev="cpu"):
 
 
 # ---------------------------------------------------------------- stage entry points
-def tune(cfg, cfg_of, db, log, data, names):
-    dev, results = pick_device(cfg, log), {}
-    for v in names:
-        vc = cfg_of(v)
-        if vc.family == "popularity":
-            continue
-        trials, scores = sample_hps(vc, cfg.tune.trials), []
-        for i, hp in enumerate(trials):
-            c = with_hp(vc, hp)
-            key = run_key(c, hp, cfg.seed, "tune", data.id)
-            row = db.one("SELECT val_warm, val_cold FROM runs WHERE key=? AND status='done'", (key,))
-            if row is None:
-                _, info = fit(c, data, dev, cfg.seed)
-                record_run(db, c, "tune", cfg.seed, i, hp, key, data.id, info)
-                row = {"val_warm": info["val_warm"], "val_cold": info["val_cold"]}
-            scores.append((row["val_warm"] + row["val_cold"], hp, row))
-            log.info(f"{v} trial {i + 1}/{len(trials)} {hp or 'defaults'} -> val NDCG@10 warm {row['val_warm']:.4f} cold {row['val_cold']:.4f}")
-        obj, hp, _ = max(scores, key=lambda s: s[0])
-        db.run("INSERT OR REPLACE INTO best_hp(variant, hp, objective, trials, data_id) VALUES (?,?,?,?,?)", (v, json.dumps(hp), obj, len(trials), data.id))
-        db.commit()
-        results[v] = {"hp": hp, "objective": round(obj, 4)}
-        log.info(f"{v}: best {hp or 'defaults'} (objective {obj:.4f})")
-    return results
+def execute(db, c, data, dev, kind, seed, trial, hp, key, log=None, desc=""):
+    """Train one job and store its run (+ weights for final runs); the epoch checkpoint is dropped once the run is stored."""
+    model, info = fit(c, data, dev, seed, log, desc, db, key)
+    record_run(db, c, kind, seed, trial, hp, key, data.id, info, pack(model) if kind == "final" and info["n_params"] else None)
+    db.run("DELETE FROM ckpt WHERE key=?", (key,))
+    db.commit()
+
+
+def run_job(cfg, db, log, data, job):
+    """Entry point of an isolated worker process (python -m afhe fit): cfg already carries the variant and any --set."""
+    c = with_hp(cfg, job["hp"])
+    key = run_key(c, job["hp"], job["seed"], job["kind"], data.id)
+    assert key == job["key"], "worker configuration differs from the parent (different --profile / --set?)"
+    desc = f"{cfg.variant} {'trial ' + str(job['trial'] + 1) if job['kind'] == 'tune' else 's' + str(job['seed'])}"
+    execute(db, c, data, pick_device(cfg, log), job["kind"], job["seed"], job["trial"], job["hp"], key, log if job["kind"] == "final" else None, desc)
+
+
+def submit(cfg, db, log, data, dev, v, c, kind, seed, trial, hp, key, spawn, desc):
+    """Run one job in-process, or (spawn) in a fresh process that is retried if it crashes. The result is read back from the database."""
+    if spawn is None or c.family == "popularity":
+        return execute(db, c, data, dev, kind, seed, trial, hp, key, log.child(f"train {v} s{seed}") if kind == "final" else None, desc)
+    for attempt in range(1 + cfg.compute.retries):
+        if spawn(v, {"kind": kind, "seed": seed, "trial": trial, "hp": hp, "key": key}) and db.one("SELECT 1 FROM runs WHERE key=? AND status='done'", (key,)):
+            return
+        log.warn(f"{desc}: the job crashed (attempt {attempt + 1}/{1 + cfg.compute.retries}); retrying from its last epoch checkpoint")
+    raise RuntimeError(f"{desc}: failed {1 + cfg.compute.retries} times; finished work is kept, fix the cause and run the same command again")
+
+
+def _eta(done, ran, total, t0):
+    return f"{done}/{total} done, est. {fmt_time((time.time() - t0) / ran * (total - done))} left" if ran else f"{done}/{total} done"
 
 
 def best_hp(db, cfg, name, family, data):
@@ -245,11 +270,11 @@ def best_hp(db, cfg, name, family, data):
     return None
 
 
-def tune(cfg, cfg_of, db, log, data, names):
+def tune(cfg, cfg_of, db, log, data, names, spawn=None):
     dev, results, t0 = pick_device(cfg, log), {}, time.time()
     plan = [(v, vc, sample_hps(vc, cfg.tune.trials)) for v, vc in ((v, cfg_of(v)) for v in names) if vc.family != "popularity"]
-    total = sum(len(t) for _, _, t in plan)
-    pb = bar(total=total, desc="tune", unit="trial")
+    total, done, ran = sum(len(t) for _, _, t in plan), 0, 0
+    pb = bar(total=total, desc="tune", unit="trial") if spawn is None else None
     for v, vc, trials in plan:
         scores = []
         for i, hp in enumerate(trials):
@@ -257,26 +282,29 @@ def tune(cfg, cfg_of, db, log, data, names):
             key = run_key(c, hp, cfg.seed, "tune", data.id)
             row = db.one("SELECT val_warm, val_cold FROM runs WHERE key=? AND status='done'", (key,))
             if row is None:
-                _, info = fit(c, data, dev, cfg.seed, desc=f"{v} trial {i + 1}/{len(trials)}")
-                record_run(db, c, "tune", cfg.seed, i, hp, key, data.id, info)
-                row = {"val_warm": info["val_warm"], "val_cold": info["val_cold"]}
+                submit(cfg, db, log, data, dev, v, c, "tune", cfg.seed, i, hp, key, spawn, f"{v} trial {i + 1}/{len(trials)}")
+                row, ran = db.one("SELECT val_warm, val_cold FROM runs WHERE key=? AND status='done'", (key,)), ran + 1
+            done += 1
             scores.append((row["val_warm"] + (row["val_cold"] if vc.family in COLD_AWARE else 0.0), hp))
-            pb.update(1)
-            log.info(f"{v} trial {i + 1}/{len(trials)} {hp or 'defaults'} -> val NDCG@10 warm {row['val_warm']:.4f} cold {row['val_cold']:.4f}")
+            if pb:
+                pb.update(1)
+            log.info(f"{v} trial {i + 1}/{len(trials)} {hp or 'defaults'} -> val NDCG@10 warm {row['val_warm']:.4f} cold {row['val_cold']:.4f} | {_eta(done, ran, total, t0)}")
         obj, hp = max(scores, key=lambda s: s[0])
         db.run("INSERT OR REPLACE INTO best_hp(variant, hp, objective, trials, data_id) VALUES (?,?,?,?,?)", (v, json.dumps(hp), obj, len(trials), data.id))
         db.commit()
         results[v] = {"hp": hp, "objective": round(obj, 4)}
         log.info(f"{v}: best {hp or 'defaults'} (objective {obj:.4f})")
-    pb.close()
-    log.info(f"tuning finished: {total} trials in {fmt_time(time.time() - t0)}")
+    if pb:
+        pb.close()
+    log.info(f"tuning finished: {total} trials ({ran} run now, {total - ran} already stored) in {fmt_time(time.time() - t0)}")
     return results
 
 
-def train(cfg, cfg_of, db, log, data, names, seeds):
+def train(cfg, cfg_of, db, log, data, names, seeds, spawn=None):
     dev, n_new, t0 = pick_device(cfg, log), 0, time.time()
     plan = [(v, cfg_of(v)) for v in names]
-    pb = bar(total=sum(1 if vc.family == "popularity" else len(seeds) for _, vc in plan), desc="train", unit="run")
+    total, done = sum(1 if vc.family == "popularity" else len(seeds) for _, vc in plan), 0
+    pb = bar(total=total, desc="train", unit="run") if spawn is None else None
     for v, vc in plan:
         hp = {} if vc.family == "popularity" else best_hp(db, cfg, v, vc.family, data)
         if hp is None:
@@ -286,12 +314,14 @@ def train(cfg, cfg_of, db, log, data, names, seeds):
         for s in ([0] if vc.family == "popularity" else seeds):
             key = run_key(c, hp, s, "final", data.id)
             if db.one("SELECT id FROM runs WHERE key=? AND status='done'", (key,)) is None:
-                lg = log.child(f"train {v} s{s}")
-                model, info = fit(c, data, dev, s, lg, desc=f"{v} s{s}")
-                record_run(db, c, "final", s, 0, hp, key, data.id, info, pack(model) if info["n_params"] else None)
+                submit(cfg, db, log, data, dev, v, c, "final", s, 0, hp, key, spawn, f"{v} s{s}")
+                r = db.one("SELECT best_epoch, val_warm, val_cold, seconds FROM runs WHERE key=?", (key,))
                 n_new += 1
-                lg.info(f"done: best epoch {info['best_epoch']}, val NDCG@10 warm {info['val_warm']:.4f} cold {info['val_cold']:.4f} | {fmt_time(info['seconds'])}")
-            pb.update(1)
-    pb.close()
+                log.info(f"{v} s{s} done: best epoch {r['best_epoch']}, val NDCG@10 warm {r['val_warm']:.4f} cold {r['val_cold']:.4f} | {fmt_time(r['seconds'])} | {_eta(done + 1, n_new, total, t0)}")
+            done += 1
+            if pb:
+                pb.update(1)
+    if pb:
+        pb.close()
     log.info(f"training finished: {n_new} new runs in {fmt_time(time.time() - t0)}")
     return n_new

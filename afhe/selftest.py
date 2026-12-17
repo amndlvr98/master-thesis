@@ -1,6 +1,6 @@
 """End-to-end check on synthetic data (no download, seconds): python -m afhe selftest [--keep].
 Builds a tiny Amazon-like raw dataset, runs the stages available so far and verifies the protocol invariants."""
-import gzip, json, os, shutil, sys, tempfile, time
+import gzip, json, os, shutil, sys, tempfile, time, types
 import numpy as np
 from . import config as C
 from . import s1_data, s2_protocol, s3_embed
@@ -69,6 +69,16 @@ def models(db, cfg, sets):
         model, c = S.restore(db, rid, data)
         got, want = S._val(model, data, c, "cpu")["warm"], db.scalar("SELECT val_warm FROM runs WHERE id=?", (rid,))
         assert abs(got - want) < 1e-6, f"{v}: restored model differs from the trained one ({got} vs {want})"
+    from .cli import make_spawn
+    n = S.train(cfg, cfg_of, db, quiet("train"), data, ["gru4rec"], [2], spawn=make_spawn(types.SimpleNamespace(config=C.CONFIG_PATH, profile="selftest", set=sets)))
+    assert n == 1 and db.scalar("SELECT COUNT(*) FROM runs WHERE variant='gru4rec' AND seed=2 AND kind='final'") == 1, "isolated worker process did not store its run"
+    c1, c2 = C.load(profile="selftest", variant="sasrec", sets=sets + ["train.epochs=1"]), C.load(profile="selftest", variant="sasrec", sets=sets + ["train.epochs=2"])
+    _, i1 = S.fit(c1, data, "cpu", 1, db=db, key="resume-test")
+    _, i2 = S.fit(c2, data, "cpu", 1, db=db, key="resume-test")
+    assert len(i1["history"]) == 1 and len(i2["history"]) == 2 and i2["history"][0] == i1["history"][0], "epoch checkpoint did not resume"
+    db.run("DELETE FROM ckpt")
+    db.commit()
+    assert db.scalar("SELECT COUNT(*) FROM ckpt") == 0
     for r in rows:
         print(f"  {r['variant']:17s} params {r['n_params']:>7,}  best epoch {r['best_epoch']}  val NDCG@10 warm {r['val_warm']:.4f} cold {r['val_cold']:.4f}")
     print(f"  models trained and restored in {time.time() - t0:.0f}s")

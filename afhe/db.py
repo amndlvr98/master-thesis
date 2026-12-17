@@ -40,6 +40,9 @@ MIGRATIONS = [
                        estimate REAL, ci_lo REAL, ci_hi REAL, p REAL, p_holm REAL, verdict TEXT, detail TEXT, data_id TEXT);
     CREATE TABLE hypotheses(id TEXT PRIMARY KEY, statement TEXT, verdict TEXT, evidence TEXT, data_id TEXT);
     """,
+    """
+    CREATE TABLE ckpt(key TEXT PRIMARY KEY, epoch INTEGER, data BLOB);
+    """,
 ]
 
 
@@ -61,7 +64,7 @@ class Db:
     def __init__(self, path):
         os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
         self.path = path
-        self.con = sqlite3.connect(path)
+        self.con = sqlite3.connect(path, timeout=60)  # worker processes share the file
         self.con.row_factory = sqlite3.Row
         self.con.execute("PRAGMA journal_mode=WAL")
         self.con.execute("PRAGMA synchronous=NORMAL")

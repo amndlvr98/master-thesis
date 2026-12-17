@@ -89,5 +89,6 @@ Prepare the data locally (stages 1-3), copy `results/<profile>/afhe.db` to the o
 | `stage 'embed' is not done` | `python -m afhe prepare` |
 | CUDA warning, runs on CPU | CPU-only PyTorch build; install a CUDA build or use the `cpu` profile |
 | `stale` in `status` | an earlier stage was re-run; run the later stages again |
+| a crash (segmentation fault, out of memory) during `tune` / `train` | run the same command again: finished trials and runs are kept; each job runs in its own process, is retried and continues from its last epoch checkpoint; `faulthandler` prints where it died |
 | tuning or training too slow | fewer `tune.trials`, fewer `train.seeds`, smaller `train.epochs`, smaller `protocol.max_seq_len` |
 | out of memory in `eval` / `analyze` | lower `eval.batch_users`, set `eval.n_test_users` |
