@@ -32,7 +32,7 @@ h3{font:600 1rem var(--head);margin:1.6rem 0 .4rem}p{margin:.4rem 0 .8rem;max-wi
 table{border-collapse:collapse;width:100%;font-size:.9rem;font-variant-numeric:tabular-nums;margin:.4rem 0 1rem}
 th,td{padding:.3rem .6rem;border-bottom:1px solid var(--line);text-align:right;vertical-align:baseline}th{font-weight:600;border-bottom:1px solid var(--ink);white-space:nowrap}
 th:first-child,td:first-child{text-align:left}table.text td,table.text th{text-align:left}tr.group td{font:600 .85rem var(--head);color:var(--slate);padding-top:.9rem;border-bottom-color:var(--ink)}
-td.bar{background:linear-gradient(90deg,rgba(31,111,181,.16) var(--w),transparent var(--w))}td small{display:block;color:var(--slate);font-size:.75rem;line-height:1.2}
+td.bar{background:linear-gradient(90deg,var(--bc,rgba(31,111,181,.20)) var(--w),transparent var(--w))}td.best{font-weight:700}table.abl td:nth-child(even),table.abl th:nth-child(even){text-align:left}td small{display:block;color:var(--slate);font-size:.75rem;line-height:1.2}
 .wrap{overflow-x:auto}.pos{color:var(--pos);font-weight:600}.neg{color:var(--neg);font-weight:600}.mute{color:var(--slate);font-style:italic}.pos,.neg,.mute{white-space:nowrap}
 svg{display:block;max-width:100%;height:auto}svg.line{max-width:640px}svg text{font:12px var(--body);fill:var(--ink)}svg .m{fill:var(--slate)}
 pre{background:#fff;border:1px solid var(--line);padding:.8rem;overflow:auto;font-size:.8rem;line-height:1.4;max-height:26rem}
@@ -52,12 +52,37 @@ def pct(x, signed=True):
     return "n/a" if x is None or (isinstance(x, float) and np.isnan(x)) else (f"{x:+.1%}" if signed else f"{x:.1%}")
 
 
+class H(str):
+    """Trusted, already escaped HTML: rendered as is inside a table cell."""
+
+
 def verdict(v):
     if not v:
         return ""
     good = v in ("superior", "non-inferior", "supported", "better", "negative correlation", "met")
     bad = v in ("not supported", "worse", "not met")
-    return f'<span class="{"pos" if good else "neg" if bad else "mute"}">{esc(v)}</span>'
+    return H(f'<span class="{"pos" if good else "neg" if bad else "mute"}">{esc(v)}</span>')
+
+
+def div_bg(f):
+    """Diverging bar from the cell centre: blue to the right (better), orange to the left (worse); f in [-1, 1]."""
+    f = max(-1.0, min(1.0, f))
+    e = 50 + 50 * f
+    if f >= 0:
+        return f"linear-gradient(90deg,transparent 50%,rgba(31,111,181,.32) 50%,rgba(31,111,181,.32) {e:.0f}%,transparent {e:.0f}%)"
+    return f"linear-gradient(90deg,transparent {e:.0f}%,rgba(196,87,26,.32) {e:.0f}%,rgba(196,87,26,.32) 50%,transparent 50%)"
+
+
+def group_of(v):
+    return "Baselines" if v in BASELINES else "Accuracy model" if v.startswith(("afhe_acc", "acc_")) else "AFHE-Rec and ablations"
+
+
+GROUP_COLOR = {"Baselines": "#9AA7B4", "AFHE-Rec and ablations": "#1F6FB5", "Accuracy model": "#0E4C8A"}
+BLUE, ORANGE, SLATE = "#1F6FB5", "#C4571A", "#5C6B7A"
+
+
+def legend(items):
+    return '<p class="legend">' + "".join(f'<span><i style="background:{c}"></i>{esc(t)}</span>' for t, c in items) + "</p>"
 
 
 class Report:
@@ -74,23 +99,40 @@ class Report:
     def q(self, sql, args=()):
         return [dict(r) for r in self.db.all(sql, args)]
 
-    def table(self, title, headers, rows, text=False):
-        """rows: lists of cells (str | {"t","sub","bar"}) or ("group", label)."""
+    def table(self, title, headers, rows, text=False, cls=""):
+        """rows: lists of cells or ("group", label). A cell is plain text, H (trusted HTML) or a dict:
+        {"t": text, "sub": small second line, "bar": 0..1 bar, "tone": "s" for a neutral bar, "div": -1..1 diverging bar, "best": bold}."""
         self.tables.append((title, headers, rows))
         body = ""
         for r in rows:
             if isinstance(r, tuple) and r[0] == "group":
                 body += f'<tr class="group"><td colspan="{len(headers)}">{esc(r[1])}</td></tr>'
-                continue
-            body += "<tr>" + "".join(self._cell(c) for c in r) + "</tr>"
-        return f'<div class="wrap"><table{" class=text" if text else ""}><thead><tr>{"".join(f"<th>{esc(h)}</th>" for h in headers)}</tr></thead><tbody>{body}</tbody></table></div>'
+            else:
+                body += "<tr>" + "".join(self._cell(c) for c in r) + "</tr>"
+        classes = " ".join(x for x in ("text" if text else "", cls) if x)
+        head = "".join(f"<th>{esc(h)}</th>" for h in headers)
+        return f'<div class="wrap"><table{(" class=" + chr(34) + classes + chr(34)) if classes else ""}><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table></div>'
 
     @staticmethod
     def _cell(c):
+        if isinstance(c, H):
+            return f"<td>{c}</td>"
         if isinstance(c, dict):
-            bar = f' class="bar" style="--w:{max(0, min(1, c["bar"])) * 100:.0f}%"' if c.get("bar") is not None else ""
-            return f"<td{bar}>{esc(c['t'])}{'<small>' + esc(c['sub']) + '</small>' if c.get('sub') else ''}</td>"
-        return f"<td>{c}</td>" if isinstance(c, str) and c.startswith("<span") else f"<td>{esc(html.unescape(str(c)))}</td>"
+            cls, st = [], []
+            if c.get("bar") is not None:
+                cls.append("bar")
+                st.append("--w:%.0f%%" % (max(0.0, min(1.0, c["bar"])) * 100))
+                if c.get("tone") == "s":
+                    st.append("--bc:rgba(92,107,122,.24)")
+            if c.get("div") is not None:
+                st.append("background:" + div_bg(c["div"]))
+            if c.get("best"):
+                cls.append("best")
+            a = (' class="' + " ".join(cls) + '"') if cls else ""
+            b = (' style="' + ";".join(st) + '"') if st else ""
+            sub = "<small>" + esc(c["sub"]) + "</small>" if c.get("sub") else ""
+            return f"<td{a}{b}>{esc(c['t'])}{sub}</td>"
+        return f"<td>{esc(html.unescape(str(c)))}</td>"
 
     def variants(self, present):
         order = list(self.cfg.get("train", {}).get("variants", []))
@@ -165,6 +207,79 @@ class Report:
         return "".join(out) + "</svg>"
 
     # ------------------------------------------------------------------ sections
+    def leaderboard(self, vs, A, panels):
+        """One row per model, one bar panel per target subset: NDCG@10 mean over seeds, whisker = std, outline = best of the panel."""
+        Lw, Pw, gap, rh, top = 170, 220, 30, 22, 26
+        W = Lw + len(panels) * (Pw + gap)
+        out = [f'<svg viewBox="0 0 {W} {top + rh * len(vs) + 6}" role="img" aria-label="NDCG@10 per model">']
+        for i, v in enumerate(vs):
+            y = top + rh * i
+            if i and group_of(v) != group_of(vs[i - 1]):
+                out.append(f'<line x1="0" x2="{W}" y1="{y}" y2="{y}" stroke="#D5DCE3"/>')
+            out.append(f'<text x="0" y="{y + 15}">{esc(v)}</text>')
+        for pi, (seg, title) in enumerate(panels):
+            vals = {v: A[(v, seg, "ndcg@10")] for v in vs if (v, seg, "ndcg@10") in A}
+            if not vals:
+                continue
+            x0, mx, best = Lw + pi * (Pw + gap), max(m + sd for m, sd, _ in vals.values()) or 1.0, max(m for m, _, _ in vals.values())
+            sc = (Pw - 70) / mx
+            out.append(f'<text x="{x0}" y="14" style="font-weight:600">{esc(title)}</text>')
+            for i, v in enumerate(vs):
+                if v not in vals:
+                    continue
+                m, sd, n = vals[v]
+                y, win = top + rh * i, m >= best - 1e-12
+                out.append(f'<rect x="{x0}" y="{y + 4}" width="{max(m * sc, 1):.1f}" height="{rh - 8}" fill="{GROUP_COLOR[group_of(v)]}"' + (' stroke="#17212B" stroke-width="1.6"' if win else "") + "/>")
+                if n > 1:
+                    out.append(f'<line x1="{x0 + max(m - sd, 0) * sc:.1f}" x2="{x0 + (m + sd) * sc:.1f}" y1="{y + rh / 2}" y2="{y + rh / 2}" stroke="#17212B" stroke-opacity=".55"/>')
+                out.append(f'<text class="m" x="{x0 + (m + sd) * sc + 6:.1f}" y="{y + 15}"' + (' style="font-weight:700"' if win else "") + f">{m:.4f}</text>")
+        return "".join(out) + "</svg>"
+
+    @staticmethod
+    def profile(series, labels, W=620, H=230):
+        """NDCG@10 of a few models across the item segments (where does each model win?)."""
+        top = max(y for s in series.values() for y in s) * 1.1 or 1.0
+        sx, sy = (lambda i: 48 + i / max(len(labels) - 1, 1) * (W - 190)), (lambda v: H - 34 - v / top * (H - 54))
+        cols = [BLUE, ORANGE, SLATE, "#2A9D8F", "#8A5FBF", "#B08900"]
+        out = [f'<svg class="line" viewBox="0 0 {W} {H}" role="img" aria-label="NDCG@10 by segment"><line x1="48" x2="{W - 142}" y1="{H - 34}" y2="{H - 34}" stroke="#D5DCE3"/>']
+        out += [f'<text class="m" x="{sx(i):.1f}" y="{H - 14}" text-anchor="middle">{esc(l)}</text>' for i, l in enumerate(labels)]
+        out.append(f'<text class="m" x="44" y="{H - 34}" text-anchor="end">0</text><text class="m" x="44" y="16" text-anchor="end">{top:.3f}</text>')
+        for k, (name, ys) in enumerate(series.items()):
+            c = cols[k % len(cols)]
+            pts = [(sx(i), sy(y)) for i, y in enumerate(ys)]
+            out.append(f'<polyline fill="none" stroke="{c}" stroke-width="2" points="{" ".join(f"{a:.1f},{b:.1f}" for a, b in pts)}"/>')
+            out += [f'<circle cx="{a:.1f}" cy="{b:.1f}" r="3.5" fill="{c}"/>' for a, b in pts]
+            out.append(f'<text x="{pts[-1][0] + 8:.1f}" y="{pts[-1][1] + 4:.1f}" style="fill:{c}">{esc(name)}</text>')
+        return "".join(out) + "</svg>"
+
+    def ablation_forest(self, by):
+        """Difference in NDCG@10 of each variant against its reference with 95% interval, for all targets and for Sparse targets."""
+        Lw, Pw, gap, rh, top = 190, 250, 50, 24, 26
+        items, W = list(by.items()), Lw + 2 * (Pw + gap)
+        out = [f'<svg viewBox="0 0 {W} {top + rh * len(items) + 24}" role="img" aria-label="Ablation effects">']
+        for i, ((v, base), seg) in enumerate(items):
+            y = top + rh * i
+            if i and items[i - 1][0][1] != base:
+                out.append(f'<line x1="0" x2="{W}" y1="{y}" y2="{y}" stroke="#D5DCE3"/>')
+            out.append(f'<text x="0" y="{y + 16}">{esc(v)}</text>')
+        for pi, (s, title) in enumerate((("all", "All targets"), ("sparse", "Sparse targets"))):
+            ts = [seg[s] for _, seg in items if s in seg]
+            if not ts:
+                continue
+            m = max(max(abs(t["ci_lo"]), abs(t["ci_hi"]), abs(t["estimate"])) for t in ts) * 1.1 or 1e-3
+            x0 = Lw + pi * (Pw + gap)
+            sx = lambda v, x0=x0, m=m: x0 + (v + m) / (2 * m) * Pw
+            ye = top + rh * len(items) + 14
+            out.append(f'<text x="{x0}" y="14" style="font-weight:600">{title}</text><line x1="{sx(0):.1f}" x2="{sx(0):.1f}" y1="{top - 4}" y2="{ye - 12}" stroke="#17212B"/>'
+                       f'<text class="m" x="{x0}" y="{ye}">{-m:+.3f}</text><text class="m" x="{sx(0):.1f}" y="{ye}" text-anchor="middle">0</text><text class="m" x="{x0 + Pw}" y="{ye}" text-anchor="end">{m:+.3f}</text>')
+            for i, (_, seg) in enumerate(items):
+                t = seg.get(s)
+                if not t:
+                    continue
+                y, c = top + rh * i + rh / 2, BLUE if t["ci_lo"] > 0 else ORANGE if t["ci_hi"] < 0 else SLATE
+                out.append(f'<line x1="{sx(t["ci_lo"]):.1f}" x2="{sx(t["ci_hi"]):.1f}" y1="{y}" y2="{y}" stroke="{c}" stroke-width="2.5"/><circle cx="{sx(t["estimate"]):.1f}" cy="{y}" r="4.5" fill="{c}"/>')
+        return "".join(out) + "</svg>"
+
     def summary(self):
         tests = self.q("SELECT * FROM tests WHERE data_id=? ORDER BY id", (self.data_id,))
         hyps = self.q("SELECT * FROM hypotheses WHERE data_id=? ORDER BY id", (self.data_id,))
@@ -196,19 +311,19 @@ class Report:
                        "Blue means better, orange worse, grey inconclusive. p is Holm-adjusted within its family.</p>")
         if hyps:
             out.append("<h3>Hypotheses</h3>")
-            out.append(self.table("Hypotheses", ["", "Statement", "Verdict", "Evidence"], [[h["id"], esc(h["statement"]), verdict(h["verdict"].split(" (")[0]), esc(h["evidence"] or "")] for h in hyps], text=True))
+            out.append(self.table("Hypotheses", ["", "Statement", "Verdict", "Evidence"], [[h["id"], h["statement"], verdict(h["verdict"].split(" (")[0]), h["evidence"] or ""] for h in hyps], text=True))
         return "".join(out)
 
     def pipeline(self):
+        stages = [(s, self.db.stage_get(s)) for s in STAGE_ORDER]
+        mx = max([r["seconds"] or 0 for _, r in stages if r] + [1])
         rows = []
-        for s in STAGE_ORDER:
-            r = self.db.stage_get(s)
-            state = '<span class="mute">pending</span>' if not r else ('<span class="pos">done</span>' if r["status"] == "done" else f'<span class="neg">{esc(r["status"])}</span>')
-            rows.append([s, state, r["finished"] if r else "", f'{int(r["seconds"])} s' if r else ""])
+        for s, r in stages:
+            state = H('<span class="mute">pending</span>') if not r else H('<span class="pos">done</span>') if r["status"] == "done" else H(f'<span class="neg">{esc(r["status"])}</span>')
+            rows.append([s, state, r["finished"] if r else "", {"t": f'{int(r["seconds"] or 0)} s', "bar": (r["seconds"] or 0) / mx, "tone": "s"} if r else ""])
         out = ["<h2 id=pipeline>Pipeline</h2>", self.table("Pipeline", ["Stage", "Status", "Finished", "Duration"], rows)]
-        c = self.checklist()
         out.append("<h3>Checklist (computed from the database)</h3>")
-        out.append(self.table("Checklist", ["Check", "State", "Detail"], [[esc(a), verdict(b), esc(d)] for a, b, d in c], text=True))
+        out.append(self.table("Checklist", ["Check", "State", "Detail"], [[a, verdict(b), d] for a, b, d in self.checklist()], text=True))
         return "".join(out)
 
     def checklist(self):
@@ -242,13 +357,15 @@ class Report:
         out.append(f'<p>{f["users"]:,} users, {f["items"]:,} items, {f["interactions"]:,} interactions ({f["avg_per_user"]} per user, {f["avg_per_item"]} per item, density {f["density_pct"]}%). '
                    f'Raw sample before the k-core: {d["sampled"]["users"]:,} users, {d["sampled"]["interactions"]:,} interactions; after the k-core {d["after_kcore"]["users"]:,} users.</p>')
         if p:
-            rows = [[s, f'{v["items"]:,}', f'{v["item_pct"]}%', f'{v["test_targets"]:,}', f'{v["test_pct"]}%', f'{v["val_targets"]:,}'] for s, v in p["segments"].items()]
-            rows.append(["sparse (tail, few, cold)", "", "", f'{p["sparse_test_targets"]:,}', f'{p["sparse_test_pct"]}%', ""])
+            sg = p["segments"]
+            mi, mt = max(v["item_pct"] for v in sg.values()) or 1, max(v["test_pct"] for v in sg.values()) or 1
+            rows = [[s, f'{v["items"]:,}', {"t": f'{v["item_pct"]}%', "bar": v["item_pct"] / mi, "tone": "s"}, f'{v["test_targets"]:,}', {"t": f'{v["test_pct"]}%', "bar": v["test_pct"] / mt}, f'{v["val_targets"]:,}']
+                    for s, v in sg.items()]
+            rows.append(["sparse (tail, few, cold)", "", "", f'{p["sparse_test_targets"]:,}', {"t": f'{p["sparse_test_pct"]}%', "bar": p["sparse_test_pct"] / mt}, ""])
             out.append(self.table("Segments", ["Segment", "Items", "Share of items", "Test targets", "Share of targets", "Validation targets"], rows))
             out.append(f'<p class="sub">Held-out items: {p["test_cold_items"]} test-cold, {p["val_cold_items"]} validation-cold, {p["natural_cold_items"]} without training interactions for other reasons. '
                        f'Thresholds: {esc(str(p["thresholds"]))}.</p>')
-        cov = d["text"]["coverage_pct"]
-        out.append(f'<p>Item text from {", ".join(d["text"]["fields"])} (mean {d["text"]["chars_mean"]} characters). Coverage: ' + ", ".join(f"{k} {v}%" for k, v in cov.items()) + ".</p>")
+        out.append(f'<p>Item text from {", ".join(d["text"]["fields"])} (mean {d["text"]["chars_mean"]} characters). Coverage: ' + ", ".join(f"{k} {v}%" for k, v in d["text"]["coverage_pct"].items()) + ".</p>")
         if e:
             out.append(f'<p>Text encoder {esc(e["model"])}, dimension {e["dim"]}, mean {e["tokens_mean"]} tokens, {e["truncated_pct"]}% truncated.</p>')
         return "".join(out)
@@ -258,30 +375,50 @@ class Report:
         out = ["<h2 id=results>Results</h2>"]
         if not A:
             return "".join(out) + "<p>No evaluated runs yet. Run <code>python -m afhe eval</code>.</p>"
-        vs = self.variants({k[0] for k in A})
+        vs, segs = self.variants({k[0] for k in A}), ("all", "warm", *SEG, "sparse")
+        top = lambda s, m: max((A[(v, s, m)][0] for v in vs if (v, s, m) in A), default=0.0)
+
+        def cell(v, s, m, tone=None):
+            if (v, s, m) not in A:
+                return ""
+            mean, sd, n = A[(v, s, m)]
+            t = top(s, m)
+            return {"t": f4(mean), "sub": f"±{sd:.4f}" if n > 1 else "", "bar": mean / t if t else 0, "tone": tone, "best": tone is None and mean >= t - 1e-12}
+
         def grouped(make):
             rows, last = [], None
             for v in vs:
-                g = "Baselines" if v in BASELINES else "Accuracy model" if v.startswith(("afhe_acc", "acc_")) else "AFHE-Rec and ablations"
-                if g != last:
-                    rows.append(("group", g))
-                    last = g
+                if group_of(v) != last:
+                    last = group_of(v)
+                    rows.append(("group", last))
                 rows.append(make(v))
             return rows
-        segs = ("all", "warm", *SEG, "sparse")
-        mx = {s: max((A.get((v, s, "ndcg@10"), (0,))[0] for v in vs), default=1) or 1 for s in segs}
-        cell = lambda v, s, m, scale=None: ({"t": f4(A[(v, s, m)][0]), "sub": f"±{A[(v, s, m)][1]:.4f}" if A[(v, s, m)][2] > 1 else "", "bar": A[(v, s, m)][0] / scale if scale else None} if (v, s, m) in A else "")
-        out.append("<h3>NDCG@10 by target segment</h3><p class=sub>Mean over seeds (± standard deviation). Bars compare models within a column. Sparse is tail, few and cold together.</p>")
-        out.append(self.table("NDCG@10 by segment", ["Model", *segs], grouped(lambda v: [v, *[cell(v, s, "ndcg@10", mx[s]) for s in segs]])))
-        ks = sorted({int(m.split("@")[1]) for (_, _, m) in A if "@" in m and m.startswith("recall")})
+        out.append(legend(list(GROUP_COLOR.items())))
+        out.append("<h3>NDCG@10 at a glance</h3><p class=sub>Bar: mean over seeds. Whisker: one standard deviation. Outline: best model of the panel.</p>")
+        out.append(self.leaderboard(vs, A, (("all", "All targets"), ("sparse", "Sparse targets"), ("cold", "Cold targets"))))
+        best = {}
+        for s in segs:
+            vals = sorted(((A[(v, s, "ndcg@10")][0], v) for v in vs if (v, s, "ndcg@10") in A), reverse=True)
+            if vals:
+                best[s] = (vals[0], vals[1] if len(vals) > 1 else None)
+        mb = max((b[0][0] for b in best.values()), default=1.0) or 1.0
+        out.append("<h3>Best model per target subset</h3>")
+        out.append(self.table("Best model per target subset", ["Target subset", "Best model", "NDCG@10", "Lead over runner-up", "Runner-up"],
+                              [[s, b[0][1], {"t": f4(b[0][0]), "bar": b[0][0] / mb}, {"t": pct(b[0][0] / b[1][0] - 1) if b[1] and b[1][0] else "", "bar": min(1.0, (b[0][0] / b[1][0] - 1) if b[1] and b[1][0] else 0), "tone": "s"}, b[1][1] if b[1] else ""]
+                               for s, b in best.items()]))
+        key = [v for v in ("sasrec", "lightgcn", "concat_fusion", "afhe", "afhe_acc") if all((v, s, "ndcg@10") in A for s in SEG)]
+        if key:
+            out.append("<h3>Where each model wins: NDCG@10 from popular to cold items</h3>" + self.profile({v: [A[(v, s, "ndcg@10")][0] for s in SEG] for v in key}, SEG))
+        out.append("<h3>NDCG@10 by target segment</h3><p class=sub>Mean over seeds with standard deviation below. Bars compare models within a column, bold marks the best. Sparse is tail, few and cold together.</p>")
+        out.append(self.table("NDCG@10 by segment", ["Model", *segs], grouped(lambda v: [v, *[cell(v, s, "ndcg@10") for s in segs]])))
+        ks = sorted({int(m.split("@")[1]) for (_, _, m) in A if m.startswith("recall@")})
         other = [f"{n}@{k}" for k in ks for n in ("recall", "precision")] + [f"ndcg@{k}" for k in ks[1:]] + ["mrr"]
         out.append("<h3>Other accuracy metrics, all targets</h3>")
         out.append(self.table("Other accuracy metrics", ["Model", *other], grouped(lambda v: [v, *[cell(v, "all", m) for m in other]])))
         k0 = ks[0] if ks else 10
-        ex = [f"arp@{k0}", f"coverage@{k0}", f"gini@{k0}"]
-        out.append(f"<h3>Exposure of the top-{k0} lists</h3><p class=sub>ARP is the average training popularity of recommended items, coverage the share of items ever recommended, Gini the inequality of exposure. Shares add up to 1 across segments.</p>")
+        out.append(f"<h3>Exposure of the top-{k0} lists</h3><p class=sub>ARP: average training popularity of recommended items. Coverage: share of items ever recommended. Gini: inequality of exposure. Shares: part of all top-{k0} slots per item segment.</p>")
         out.append(self.table("Exposure", ["Model", "ARP", "Coverage", "Gini", *[f"share {s}" for s in SEG]],
-                              grouped(lambda v: [v, *[cell(v, "all", m) for m in ex], *[cell(v, s, f"share@{k0}") for s in SEG]])))
+                              grouped(lambda v: [v, *[cell(v, "all", m, "s") for m in (f"arp@{k0}", f"coverage@{k0}", f"gini@{k0}")], *[cell(v, s, f"share@{k0}", "s") for s in SEG]])))
         return "".join(out)
 
     def evidence(self):
@@ -291,14 +428,19 @@ class Report:
             return "".join(out) + "<p>Run <code>python -m afhe stats</code>.</p>"
         s = self.db.stage_info("stats")
         out.append(f'<p>Paired bootstrap over test users ({s.get("bootstrap", "")} resamples), per-user metrics averaged over seeds. Best baseline by validation: <b>{esc(str(s.get("best_baseline")))}</b>. Margin δ = {s.get("delta_rel")}.</p>')
-        rows = [[t["endpoint"], esc(t["model"]), esc(t["baseline"] or ""), esc(f'{t["metric"]} / {t["segment"]}'), f'{t["n"]:,}', f4(t["estimate"]), f'[{f4(t["ci_lo"])}, {f4(t["ci_hi"])}]',
-                 f4(t["p"]) if t["p"] is not None else "", f4(t["p_holm"]) if t["p_holm"] is not None else "", verdict(t["verdict"])] for t in tests]
-        out.append(self.table("Endpoints", ["Endpoint", "Model", "Baseline", "Metric / segment", "n", "Estimate", "95% interval", "p", "p Holm", "Verdict"], rows, text=True))
+        rel = lambda t: t["estimate"] if t["endpoint"] == "P3" else json.loads(t["detail"] or "{}").get("relative_gain")
+        sc = max([abs(rel(t) or 0) for t in tests] + [1e-9])
+        rows = [[t["endpoint"], t["model"], t["baseline"] or "", f'{t["metric"]} / {t["segment"]}', f'{t["n"]:,}', f4(t["estimate"]),
+                 {"t": pct(rel(t)), "div": rel(t) / sc} if rel(t) is not None else "", f'[{f4(t["ci_lo"])}, {f4(t["ci_hi"])}]',
+                 f4(t["p"]) if t["p"] is not None else "", {"t": f4(t["p_holm"]), "bar": 1 - min(t["p_holm"], 1.0), "tone": "s"} if t["p_holm"] is not None else "", verdict(t["verdict"])] for t in tests]
+        out.append(self.table("Endpoints", ["Endpoint", "Model", "Baseline", "Metric / segment", "n", "Estimate", "Relative to baseline", "95% interval", "p", "p Holm", "Verdict"], rows))
+        out.append('<p class="sub">Relative to baseline: blue bar to the right means better, orange to the left worse. The p Holm bar is longer for stronger evidence (smaller p).</p>')
         ex = self.q("SELECT * FROM tests WHERE data_id=? AND family='exploratory' AND endpoint LIKE 'E:%' ORDER BY id", (self.data_id,))
         if ex:
+            m = max(abs(t["estimate"]) for t in ex) or 1e-9
             out.append("<h3>Exploratory comparisons of the accuracy model (not corrected)</h3>")
             out.append(self.table("Exploratory", ["Comparison", "Baseline", "Estimate", "95% interval", "Verdict"],
-                                  [[esc(t["endpoint"][2:]), esc(t["baseline"]), f4(t["estimate"]), f'[{f4(t["ci_lo"])}, {f4(t["ci_hi"])}]', verdict(t["verdict"])] for t in ex], text=True))
+                                  [[t["endpoint"][2:], t["baseline"], {"t": f4(t["estimate"]), "div": t["estimate"] / m}, f'[{f4(t["ci_lo"])}, {f4(t["ci_hi"])}]', verdict(t["verdict"])] for t in ex]))
         return "".join(out)
 
     def ablations(self):
@@ -309,15 +451,20 @@ class Report:
         by = {}
         for t in rows:
             by.setdefault((t["endpoint"][2:], t["baseline"]), {})[t["segment"]] = t
-        out.append("<p class=sub>Difference in NDCG@10 of each variant against its reference (afhe for the thesis model, afhe_acc for the accuracy model), with 95% intervals. Negative means the removed component helped.</p>")
+        out.append("<p class=sub>Difference in NDCG@10 of each variant against its reference (afhe for the thesis model, afhe_acc for the accuracy model), with 95% intervals. "
+                   "Orange: the variant is worse, so the part that was removed or changed helps. Blue: the variant is better.</p>")
+        out.append(legend([("variant better than reference", BLUE), ("variant worse than reference", ORANGE), ("no clear difference", SLATE)]))
+        out.append(self.ablation_forest(by))
+        sc = {s: max([abs(seg[s]["estimate"]) for seg in by.values() if s in seg] + [1e-9]) for s in ("all", "sparse")}
         tr = []
         for (v, base), seg in by.items():
-            row = [esc(v), esc(base)]
+            row = [v, base]
             for s in ("all", "sparse"):
                 t = seg.get(s)
-                row += [f'{f4(t["estimate"])} [{f4(t["ci_lo"])}, {f4(t["ci_hi"])}] ' + verdict(t["verdict"]) if t else ""]
+                row += [{"t": f'{t["estimate"]:+.4f}', "div": t["estimate"] / sc[s], "sub": f'[{t["ci_lo"]:+.4f}, {t["ci_hi"]:+.4f}]'} if t else "", verdict(t["verdict"]) if t else ""]
             tr.append(row)
-        return "".join(out) + self.table("Ablations", ["Variant", "Reference", "All targets", "Sparse targets"], tr, text=True)
+        out.append("<details open><summary>Numbers</summary>" + self.table("Ablations", ["Variant", "Reference", "All targets", "Verdict", "Sparse targets", "Verdict"], tr, cls="abl") + "</details>")
+        return "".join(out)
 
     def gate(self):
         out = ["<h2 id=gate>Gate</h2>"]
@@ -346,16 +493,20 @@ class Report:
         out = ["<h2 id=training>Training</h2>"]
         hp = self.q("SELECT variant, hp, objective, trials FROM best_hp WHERE data_id=? ORDER BY rowid", (self.data_id,))
         if hp:
+            m = max(h["objective"] for h in hp) or 1.0
             out.append("<h3>Tuned hyper-parameters (same random-search budget per model, validation only)</h3>")
-            out.append(self.table("Tuned hyper-parameters", ["Model", "Trials", "Objective", "Chosen values"], [[esc(h["variant"]), h["trials"], f4(h["objective"]), esc(h["hp"] if h["hp"] != "{}" else "defaults")] for h in hp], text=True))
-        runs = self.q("SELECT variant, COUNT(*) n, AVG(val_warm) w, AVG(val_cold) c, AVG(best_epoch) e, AVG(seconds) s, AVG(n_params) p FROM runs WHERE kind='final' AND data_id=? GROUP BY variant ORDER BY MIN(id)", (self.data_id,))
+            out.append(self.table("Tuned hyper-parameters", ["Model", "Trials", "Objective", "Chosen values"],
+                                  [[h["variant"], h["trials"], {"t": f4(h["objective"]), "bar": h["objective"] / m}, h["hp"] if h["hp"] != "{}" else "defaults"] for h in hp], text=True))
+        runs = self.q("SELECT variant, COUNT(*) n, AVG(val_warm) w, AVG(val_cold) c, AVG(best_epoch) e, AVG(seconds) s, AVG(n_params) p FROM runs WHERE kind='final' AND data_id=? "
+                      "GROUP BY variant ORDER BY MIN(id)", (self.data_id,))
         if runs:
+            mx = lambda k: max(r[k] or 0 for r in runs) or 1.0
             out.append("<h3>Final runs (mean over seeds)</h3>")
-            out.append(self.table("Final runs", ["Model", "Seeds", "Validation NDCG@10 warm", "cold", "Best epoch", "Time per run", "Parameters"],
-                                  [[esc(r["variant"]), r["n"], f4(r["w"]), f4(r["c"]), f'{r["e"]:.1f}', f'{r["s"] / 60:.1f} min', f'{int(r["p"]):,}'] for r in runs]))
-            key = [v for v in ("sasrec", "sasrec_text", "lightgcn", "concat_fusion", "afhe", "afhe_acc") if v in {r["variant"] for r in runs}]
+            out.append(self.table("Final runs", ["Model", "Seeds", "Validation NDCG@10 warm", "Validation NDCG@10 cold", "Best epoch", "Time per run", "Parameters"],
+                                  [[r["variant"], r["n"], {"t": f4(r["w"]), "bar": r["w"] / mx("w")}, {"t": f4(r["c"]), "bar": r["c"] / mx("c")}, f'{r["e"]:.1f}',
+                                    {"t": f'{r["s"] / 60:.1f} min', "bar": r["s"] / mx("s"), "tone": "s"}, {"t": f'{int(r["p"]):,}', "bar": r["p"] / mx("p"), "tone": "s"}] for r in runs]))
             series = {}
-            for v in key:
+            for v in [v for v in ("sasrec", "sasrec_text", "lightgcn", "concat_fusion", "afhe", "afhe_acc") if v in {r["variant"] for r in runs}]:
                 rid = self.db.scalar("SELECT id FROM runs WHERE kind='final' AND data_id=? AND variant=? ORDER BY seed LIMIT 1", (self.data_id, v))
                 pts = [(e["epoch"], e["val_warm"]) for e in self.q("SELECT epoch, val_warm FROM epochs WHERE run_id=? ORDER BY epoch", (rid,))]
                 if len(pts) > 1:
@@ -369,9 +520,13 @@ class Report:
         out = ["<h2 id=efficiency>Efficiency</h2>"]
         if not rows:
             return "".join(out) + "<p>Run <code>python -m afhe analyze</code>.</p>"
+        mx = lambda k: max((r[k] or 0) for r in rows) or 1.0
+        bar = lambda r, k, t: {"t": t, "bar": (r[k] or 0) / mx(k), "tone": "s"}
+        out.append("<p class=sub>Bars compare models within a column; shorter is cheaper.</p>")
         out.append(self.table("Efficiency", ["Model", "Parameters", "Training s per epoch", "ms per 1,000 pairs", "ms per user, full ranking", "GPU MB", "Device"],
-                              [[esc(r["variant"]), f'{r["n_params"]:,}', f4(r["train_sec_epoch"]) if r["train_sec_epoch"] else "", f'{r["ms_per_1000_pairs"]:.2f}', f'{r["ms_per_user_full"]:.2f}',
-                                f'{r["gpu_mb"]:.0f}' if r["gpu_mb"] else "", esc(r["device"])] for r in rows]))
+                              [[r["variant"], bar(r, "n_params", f'{r["n_params"]:,}'), bar(r, "train_sec_epoch", f'{r["train_sec_epoch"]:.1f}' if r["train_sec_epoch"] else ""),
+                                bar(r, "ms_per_1000_pairs", f'{r["ms_per_1000_pairs"]:.2f}'), bar(r, "ms_per_user_full", f'{r["ms_per_user_full"]:.2f}'),
+                                bar(r, "gpu_mb", f'{r["gpu_mb"]:.0f}') if r["gpu_mb"] else "", r["device"]] for r in rows]))
         return "".join(out)
 
     def models(self):
@@ -379,7 +534,8 @@ class Report:
         size = os.path.getsize(self.db.path) / 1e6
         out = [f"<h2 id=models>Models</h2><p>Trained weights are stored in the database ({size:.1f} MB in total). Each stored model rebuilds exactly from its configuration snapshot.</p>"]
         if rows:
-            out.append(self.table("Stored models", ["Model", "Stored runs", "Weights"], [[esc(r["variant"]), r["n"], f'{r["b"] / 1e6:.2f} MB'] for r in rows]))
+            m = max(r["b"] for r in rows) or 1
+            out.append(self.table("Stored models", ["Model", "Stored runs", "Weights"], [[r["variant"], r["n"], {"t": f'{r["b"] / 1e6:.2f} MB', "bar": r["b"] / m, "tone": "s"}] for r in rows]))
         out.append("<details><summary>Load a model in Python</summary><pre>from afhe import config as C\nfrom afhe.db import Db, db_path\nfrom afhe.data import load_data\nfrom afhe.s5_train import restore\n\n"
                    "cfg = C.load(profile='cpu'); db = Db(db_path(cfg)); data = load_data(db, cfg)\nrun_id = db.scalar(\"SELECT id FROM runs WHERE variant='afhe_acc' AND kind='final' ORDER BY seed LIMIT 1\")\nmodel, run_cfg = restore(db, run_id, data)</pre></details>")
         return "".join(out)
