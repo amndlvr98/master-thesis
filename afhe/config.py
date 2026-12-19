@@ -98,7 +98,9 @@ def validate(cfg):
     assert all(f in d.max_chars for f in d.text_fields), "data.max_chars needs an entry for every text field"
     assert p.max_seq_len >= 2 and 0 <= p.cold_frac < 1 and 0 <= p.val_cold_frac < 1 and p.cold_frac + p.val_cold_frac < 1, "protocol fractions invalid"
     s = p.segments
+    assert s.mode in ("mass", "count"), f"protocol.segments.mode={s.mode!r} (mass | count)"
     assert 0 < s.few_max < s.tail_max < s.mid_max, "protocol.segments must satisfy 0 < few_max < tail_max < mid_max"
+    assert 0 < s.head_mass and 0 < s.mid_mass and s.head_mass + s.mid_mass < 1, "protocol.segments: 0 < head_mass, 0 < mid_mass, head_mass + mid_mass < 1"
     assert e.max_seq_length > 0 and e.batch_size > 0, "embed.max_seq_length / batch_size must be positive"
     assert m.encoder in ("sasrec", "gru"), f"model.encoder={m.encoder!r}"
     assert m.seq_input in ("id_text", "id", "text"), f"model.seq_input={m.seq_input!r}"

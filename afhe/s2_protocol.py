@@ -37,8 +37,17 @@ def split_roles(n_items, cold_frac, val_cold_frac, seed):
 
 
 def segment_ids(counts, seg):
-    ids = np.zeros(len(counts), np.int8)  # head
-    ids[counts <= seg.mid_max], ids[counts <= seg.tail_max], ids[counts <= seg.few_max], ids[counts == 0] = 1, 2, 3, 4
+    """Thesis 6.4, from TRAINING counts: cold n=0 | few 1 <= n <= few_max | Head = smallest set of top items covering `head_mass` of the training
+    interaction mass | Mid = the next `mid_mass` | Tail = the rest. mode 'count' = absolute thresholds (the sensitivity analysis)."""
+    if seg.mode == "count":
+        ids = np.zeros(len(counts), np.int8)
+        ids[counts <= seg.mid_max], ids[counts <= seg.tail_max] = 1, 2
+    else:
+        order = np.argsort(-counts, kind="stable")
+        before = (np.cumsum(counts[order]) - counts[order]) / max(int(counts.sum()), 1)   # mass held by the items ranked above
+        ids = np.full(len(counts), 2, np.int8)
+        ids[order[before < seg.head_mass + seg.mid_mass]], ids[order[before < seg.head_mass]] = 1, 0
+    ids[counts <= seg.few_max], ids[counts == 0] = 3, 4
     return ids
 
 
@@ -116,3 +125,6 @@ def run(cfg, db, log, force=False):
         x = seg[s]
         log.info(f"  {s:5s} items {x['items']:6,} ({x['item_pct']:4.1f}%)  test targets {x['test_targets']:6,} ({x['test_pct']:4.1f}%)  val targets {x['val_targets']:6,}")
     log.info(f"  sparse (tail+few+cold) test targets: {sparse:,} ({info['sparse_test_pct']}%)")
+    small = [s for s in SEGMENTS if seg[s]["items"] < P.min_items or seg[s]["test_targets"] < P.min_targets]
+    if small:  # thesis 6.4: a segment needs enough items and targets for its own intervals; otherwise enlarge the sample or merge segments
+        log.warn(f"segments {small} have fewer than {P.min_items} items or {P.min_targets} test targets: per-segment results are noisy (more users, or protocol.segments)")

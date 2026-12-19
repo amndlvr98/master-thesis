@@ -14,25 +14,59 @@ def pad_batch(chunk, L, dev):
     return torch.tensor([u for u, _, _ in chunk], device=dev), hist.to(dev)
 
 
+def _rank(score, tgt, member=None):
+    """0-based rank of the target in `score` [B, N] (ties: average). member [B] bool = the target belongs to the item pool the score is restricted to."""
+    ts = score.gather(1, (tgt - 1)[:, None])
+    return ((score > ts).sum(1) + ((score == ts).sum(1) - (1 if member is None else member.long())) / 2).float().cpu()
+
+
 @torch.no_grad()
-def rank_instances(model, instances, data, dev, batch=64, desc=None, topk=0):
-    """instances: [(user, history, target)] -> 0-based rank of every target (float array); with topk > 0 also the top-k item ids [n, topk]."""
+def rank_instances(model, instances, data, dev, batch=64, desc=None, topk=0, pools=None, experts=False, ws=None):
+    """instances: [(user, history, target)] -> 0-based rank of every target (float array), the user's history excluded.
+    topk > 0: also the top-k item ids [n, topk].  pools {name: bool mask over items 1..N}: also the target's rank among that item subset only
+    (cold-only pool and warm pool, thesis 6.5; pool size ignores the few history items).  experts: also the rank under each single expert score
+    (routing regret, 7.18).  ws: the model has `decomp(users, hist) -> (s0, x)`; ranks for every weight w of s0 + w x from ONE model pass -> {w: ranks}.
+    Returns ranks, then (in this order) tops, pool ranks, expert ranks, as far as asked."""
     N, L = data.p.n_items, data.L
+    pm = {k: torch.as_tensor(v, device=dev)[None, :] for k, v in (pools or {}).items()}
     model.eval()
-    out, tops = [], []
+    acc = {}
+    put = lambda key, v: acc.setdefault(key, []).append(v)
     for s in (bar(range(0, len(instances), batch), desc=desc, unit="batch", leave=False) if desc else range(0, len(instances), batch)):
         ch = instances[s:s + batch]
         users, hist = pad_batch(ch, L, dev)
         tgt = torch.tensor([t for _, _, t in ch], device=dev)
-        score, _ = model(users, hist, None)                                   # [B, N] over items 1..N
-        seen = torch.zeros(len(ch), N + 1, dtype=torch.bool, device=dev).scatter_(1, hist, True)
-        score = score.masked_fill(seen[:, 1:], float("-inf"))
-        ts = score.gather(1, (tgt - 1)[:, None])
-        out.append(((score > ts).sum(1) + ((score == ts).sum(1) - 1) / 2).float().cpu())
-        if topk:
-            tops.append((score.topk(topk, dim=1).indices + 1).cpu())
-    ranks = torch.cat(out).numpy()
-    return (ranks, torch.cat(tops).numpy()) if topk else ranks
+        seen = torch.zeros(len(ch), N + 1, dtype=torch.bool, device=dev).scatter_(1, hist, True)[:, 1:]
+        parts = None
+        if ws is None:
+            score, parts = model(users, hist, None)                           # [B, N] over items 1..N
+            scores = {None: score}
+        else:
+            s0, x = model.decomp(users, hist)
+            scores = {w: s0 + w * x for w in ws}
+        for w, score in scores.items():
+            score = score.masked_fill(seen, float("-inf"))
+            put(("r", w), _rank(score, tgt))
+            if w is not None:
+                continue
+            if topk:
+                put("top", (score.topk(topk, dim=1).indices + 1).cpu())
+            for k, m in pm.items():
+                put(("p", k), _rank(score.masked_fill(~m, float("-inf")), tgt, m[0][tgt - 1]))
+            if experts and parts is not None and parts.get("S") is not None and len(parts["S"]) > 1:
+                for k, sk in zip(model.K, parts["S"]):
+                    put(("e", k), _rank(sk.masked_fill(seen, float("-inf")), tgt))
+    cat = lambda key: torch.cat(acc[key]).numpy()
+    if ws is not None:
+        return {w: cat(("r", w)) for w in ws}
+    res = [cat(("r", None))]
+    if topk:
+        res.append(cat("top"))
+    if pm:
+        res.append({k: cat(("p", k)) for k in pm})
+    if experts:
+        res.append({k[1]: cat(k) for k in acc if k[0] == "e"})            # {} when the model has a single expert
+    return res[0] if len(res) == 1 else tuple(res)
 
 
 def summarize(ranks, ks):
@@ -69,10 +103,44 @@ def metric_names(ks):
     return [f"{m}@{k}" for k in ks for m in ("ndcg", "recall", "precision")] + ["mrr"]
 
 
-def metric_rows(ranks, seg_ids, ks):
-    """-> [(segment, metric, value, n)] for every target subset."""
-    return [(seg, name, float(per_user(ranks[m], name).mean()), int(m.sum()))
+WARM = ("head", "mid", "tail", "few")
+
+
+def metric_rows(ranks, seg_ids, ks, n_pool=None):
+    """-> [(segment, metric, value, n)] for every target subset, plus the mean percentile rank (MPR = rank / pool size; lower is better) when n_pool is given
+    and `warm_macro`: the equal-weight mean over Head, Mid, Tail and Few-shot, so the Head cannot dominate (thesis 7.14)."""
+    rows = [(seg, name, float(per_user(ranks[m], name).mean()), int(m.sum()))
             for seg, m in segment_masks(seg_ids).items() if m.any() for name in metric_names(ks)]
+    if n_pool:
+        rows += [(seg, "mpr", float((ranks[m] / n_pool).mean()), int(m.sum())) for seg, m in segment_masks(seg_ids).items() if m.any()]
+    by = {(s, m): (v, n) for s, m, v, n in rows}
+    for name in dict.fromkeys(m for _, m, _, _ in rows):
+        part = [by[(s, name)] for s in WARM if (s, name) in by]
+        if part:
+            rows.append(("warm_macro", name, float(np.mean([v for v, _ in part])), int(sum(n for _, n in part))))
+    return rows
+
+
+def pool_rows(r_cold, r_warm, seg_ids, ks, n_cold, n_warm):
+    """Cold targets ranked among the cold items only (6.5): metrics + MPR -> `cold_rows`; cold-to-warm ranking probability (CWP, 7.14: the share of warm
+    candidates a cold target outranks, 0.5 = chance) -> `cwp_rows`."""
+    m = seg_ids == 4
+    if not m.any():
+        return [], []
+    n = int(m.sum())
+    cold = [("cold", name, float(per_user(r_cold[m], name).mean()), n) for name in metric_names(ks)] + [("cold", "mpr", float((r_cold[m] / n_cold).mean()), n)]
+    return cold, [("cold", "cwp", float((1 - r_warm[m] / n_warm).mean()), n)]
+
+
+def hit_rows(tops, targets, segment, ks):
+    """Sparse precision (share of the Sparse items in the top-k lists that are hits) and sparse hits per 10,000 users (thesis 7.14)."""
+    rows = []
+    for k in ks:
+        t = tops[:, :k]
+        sparse = np.isin(segment[t], (2, 3, 4))
+        hits = float(((t == targets[:, None]) & sparse).sum())
+        rows += [("all", f"sparse_precision@{k}", hits / max(int(sparse.sum()), 1), len(t)), ("all", f"sparse_hits_per10k@{k}", 1e4 * hits / len(t), len(t))]
+    return rows
 
 
 def exposure_rows(tops, counts, segment, n_items, ks):

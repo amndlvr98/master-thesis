@@ -47,7 +47,11 @@ protocol:
   max_seq_len: 50         # history length given to the models
   cold_frac: 0.05         # test-cold items: removed from training, appear as test targets (and in test histories, text only)
   val_cold_frac: 0.02     # validation-cold items (disjoint from test-cold): used to tune cold-start settings on validation
-  segments: {few_max: 5, tail_max: 20, mid_max: 100}   # by TRAINING count n: cold n=0 | few <= few_max | tail <= tail_max | mid <= mid_max | head above
+  segments: {mode: mass, few_max: 5, head_mass: 0.25, mid_mass: 0.25, tail_max: 20, mid_max: 100}
+                          # by TRAINING count n (6.4). mode mass: cold n=0 | few n <= few_max | Head = top items covering head_mass of the interaction mass | Mid = next mid_mass | Tail = rest
+                          # mode count (sensitivity analysis): few <= few_max | tail <= tail_max | mid <= mid_max | head above
+  min_items: 300          # a segment with fewer items or test targets than this is reported as too small (6.4)
+  min_targets: 1000
 
 # ------------------------------------------------------------------------------------------------------
 # STAGE 3  embed     (thesis 7.3)           python -m afhe embed
@@ -126,7 +130,7 @@ tune:
 # STAGE 6  eval      (thesis 7.12-7.13)     python -m afhe eval         full ranking over ALL items (history excluded), never sampled; stores ranks + metrics
 # ------------------------------------------------------------------------------------------------------
 eval:
-  ks: [10, 20]            # cut-offs of NDCG / Recall (MRR is overall)
+  ks: [5, 10, 20, 50, 100]   # cut-offs of NDCG / Recall / Precision. Primary: Sparse Recall@50, cold-pool Recall@20, NDCG@10 (5.4); the rest are K-curves (7.14)
   batch_users: 64         # users scored per batch (memory: batch x n_items)
   n_test_users: null      # null = all test users (a fixed random subset otherwise; cost = users x items x model)
 
@@ -176,6 +180,8 @@ profiles:
     protocol.segments.few_max: 2
     protocol.segments.tail_max: 5
     protocol.segments.mid_max: 15
+    protocol.min_items: 0
+    protocol.min_targets: 0
     embed.model: hash
     train.epochs: 2
     train.seeds: [1]

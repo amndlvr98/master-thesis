@@ -93,6 +93,10 @@ def post(db, cfg):
     s8_stats.run(cfg, db, q("stats"))
     n_runs = db.scalar("SELECT COUNT(*) FROM runs WHERE kind='final'")
     assert db.scalar("SELECT COUNT(DISTINCT run_id) FROM ranks") == n_runs, "ranks missing for some runs"
+    assert db.scalar("SELECT COUNT(DISTINCT run_id) FROM ranks WHERE split='test@cold'") == n_runs, "cold-pool ranks missing for some runs"
+    assert db.scalar("SELECT COUNT(*) FROM metrics WHERE split='test' AND segment='warm_macro' AND metric='ndcg@10'") == n_runs, "warm-macro NDCG missing"
+    assert db.scalar("SELECT COUNT(*) FROM metrics WHERE split='test' AND segment='all' AND metric='mpr'") == n_runs, "mean percentile rank missing"
+    assert db.scalar("SELECT COUNT(*) FROM metrics WHERE split='test' AND metric='sparse_precision@10'") == n_runs, "sparse precision missing"
     assert db.scalar("SELECT COUNT(*) FROM gate WHERE grp='segment'") > 0, "no gate statistics"
     assert db.scalar("SELECT COUNT(*) FROM efficiency") == len(VARIANTS), "efficiency missing for some variants"
     assert db.scalar("SELECT COUNT(*) FROM hypotheses") == 7, "hypotheses missing"
