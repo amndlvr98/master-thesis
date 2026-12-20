@@ -5,7 +5,7 @@ Spec: `docs/PROPOSAL.md` (the thesis, version 3). Code: package `afhe/`, one mod
 
 ## Rules
 1. Deliver changes as numbered git patches (`git am`); minimum tokens, minimum code; no duplicated logic; comments explain WHY and cite the thesis section.
-2. All configuration lives in `configs/config.yaml` (Part A stage settings, Part B profiles, Part C variants). Nothing experiment-related is hard-coded or CLI-only.
+2. All configuration lives in `configs/config.yaml` (Part A stage settings, Part B profiles, Part B2 presets, Part C variants). Nothing experiment-related is hard-coded or CLI-only.
 3. All results, logs, data, models and statistics live in the SQLite database (`afhe/db.py`); no CSV/JSON/PNG/npz result files. Schema changes = new entry in `MIGRATIONS`.
 4. Stages are idempotent (input hash), fail fast with clear messages, and take `(cfg, db, log)`; no globals. Statistics are pure functions.
 5. Logging: one informative line per event via `afhe/log.py`; never dump configs (they are snapshotted in the database).

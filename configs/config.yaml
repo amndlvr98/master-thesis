@@ -6,9 +6,12 @@
 #
 #  PART A  stage settings (this order = the order the project runs; each block names its thesis section)
 #  PART B  profiles   machine / data-size presets, e.g. --profile cpu      (combine with +:  colab+main)
-#  PART C  variants   baselines and ablations A0-A13, e.g. --variant a1_count_gate
+#  PART B2 presets    bundles of options several variants share (`staged`, `accuracy_only`)
+#  PART C  variants   baselines, the proposed model A0 = afhe, its ablations (G, R, E, X, F series) and the accuracy track (AO series),
+#                     e.g. --variant g2_count_gate. Naming: the thesis IDs (G2, R1, E4 ...) are written next to every variant.
 #
-#  Precedence (later wins):  Part A < profile < variant < --set section.option=value      (quote lists: --set "model.branches=[M,G]")
+#  Precedence (later wins):  Part A < profile < variant (its presets, then its own `set:`) < --set section.option=value   (quote lists: --set "model.branches=[M,G]")
+#  Options a variant or --set names are PINNED: hyper-parameter tuning never overrides them.
 #  Show the resolved config:  python -m afhe config [--profile P] [--variant V]
 #  Changing a stage's settings makes that stage and all later stages stale; `python -m afhe status` shows what to re-run.
 # ======================================================================================================
@@ -284,6 +287,16 @@ profiles:
 #  PART C  VARIANTS      {family: ..., set: {section.option: value}}   (A0 = afhe; baselines of thesis 7.11)
 #  families: popularity | seq (single sequence model) | lightgcn | concat | afhe
 # ======================================================================================================
+# ======================================================================================================
+#  PART B2  PRESETS       bundles of options that several variants share; a variant lists them under `use:` (in order) and
+#                         `set:` states only what it changes. Every option a variant names is PINNED: tuning never overrides it.
+# ======================================================================================================
+presets:
+  staged:        {train.scheme: staged, train.loss: full, train.p_cold: 0.0, train.p_hist: 0.0}
+                 # thesis 7.9: experts with their own full-softmax losses, then the gate on out-of-fold scores; no simulated cold start (cross-fitting replaces it)
+  accuracy_only: {train.loss: full, train.p_cold: 0.0, train.p_hist: 0.0, train.lambda_entropy: 0.0}
+                 # thesis 8: the accuracy track uses the evidences only for overall accuracy: no cold simulation, no gate-entropy term, full softmax
+
 variants:
   # ---- baselines (thesis 7.12) ----------------------------------------------------------------------------
   popularity:        {family: popularity}
@@ -301,36 +314,36 @@ variants:
   proto:             {family: proto}                                                        # the gated prototype of the preliminary study: joint training, simulated cold start (the failure of 1.3)
 
   # ---- the proposed model and its ablations (thesis 7.16): family afhe = three stages of 7.9, `staged` below ---------------
-  #      staged = {train.scheme: staged, train.loss: full, train.p_cold: 0.0, train.p_hist: 0.0}   (repeated in every entry: the file has no anchors for readability)
-  afhe:                {family: afhe, set: {train.scheme: staged, train.loss: full, train.p_cold: 0.0, train.p_hist: 0.0}}                                      # A0
-  g1_unmasked:         {family: afhe, set: {train.scheme: staged, train.loss: full, train.p_cold: 0.0, train.p_hist: 0.0, fuse.renorm: false}}                # G1
-  g2_count_gate:       {family: afhe, set: {train.scheme: staged, train.loss: full, train.p_cold: 0.0, train.p_hist: 0.0, model.gate: count}}                 # G2 = F7
-  g3_rule_gate:        {family: afhe, set: {train.scheme: staged, train.loss: full, train.p_cold: 0.0, train.p_hist: 0.0, model.gate: rule}}                  # G3
-  g4_fixed_weights:    {family: afhe, set: {train.scheme: staged, train.loss: full, train.p_cold: 0.0, train.p_hist: 0.0, model.gate: fixed}}                 # G4 = F5
-  g4_fixed_insample:   {family: afhe, set: {train.scheme: staged, train.loss: full, train.p_cold: 0.0, train.p_hist: 0.0, model.gate: fixed, fuse.crossfit: false}}   # 2x2 design (H15)
-  g5_insample_gate:    {family: afhe, set: {train.scheme: staged, train.loss: full, train.p_cold: 0.0, train.p_hist: 0.0, fuse.crossfit: false}}              # G5 (and H15)
-  g7_no_reliability:   {family: afhe, set: {train.scheme: staged, train.loss: full, train.p_cold: 0.0, train.p_hist: 0.0, fuse.reliability: false}}          # G7
-  g8_no_calibration:   {family: afhe, set: {train.scheme: staged, train.loss: full, train.p_cold: 0.0, train.p_hist: 0.0, fuse.calib: false}}                # G8
-  f6_user_gate:        {family: afhe, set: {train.scheme: staged, train.loss: full, train.p_cold: 0.0, train.p_hist: 0.0, model.gate: user}}                  # F6
-  f13_stacking:        {family: afhe, set: {train.scheme: staged, train.loss: full, train.p_cold: 0.0, train.p_hist: 0.0, model.gate: stack}}                 # F13
-  f14_rrf:             {family: afhe, set: {train.scheme: staged, train.loss: full, train.p_cold: 0.0, train.p_hist: 0.0, model.gate: rrf}}                   # F14
-  r1_id_only:          {family: afhe, set: {train.scheme: staged, train.loss: full, train.p_cold: 0.0, train.p_hist: 0.0, model.item_repr: id}}               # R1
-  r2_hard_switch:      {family: afhe, set: {train.scheme: staged, train.loss: full, train.p_cold: 0.0, train.p_hist: 0.0, model.item_repr: hard}}             # R2
-  e1_no_semantic:      {family: afhe, set: {train.scheme: staged, train.loss: full, train.p_cold: 0.0, train.p_hist: 0.0, model.branches: [M, G]}}            # E1
-  e2_no_sequential:    {family: afhe, set: {train.scheme: staged, train.loss: full, train.p_cold: 0.0, train.p_hist: 0.0, model.branches: [L, G]}}            # E2
-  e3_no_graph:         {family: afhe, set: {train.scheme: staged, train.loss: full, train.p_cold: 0.0, train.p_hist: 0.0, model.branches: [L, M]}}            # E3
-  e4_no_prior:         {family: afhe, set: {train.scheme: staged, train.loss: full, train.p_cold: 0.0, train.p_hist: 0.0, model.prior: false}}                # E4
-  e5_standard_graph:   {family: afhe, set: {train.scheme: staged, train.loss: full, train.p_cold: 0.0, train.p_hist: 0.0, model.graph: standard}}            # E5
-  x1_gru_encoder:      {family: afhe, set: {train.scheme: staged, train.loss: full, train.p_cold: 0.0, train.p_hist: 0.0, model.encoder: gru}}                # X1
+  #      `use: [staged]` = the three-stage scheme; `set:` states only what the ablation changes (compare with afhe, A0)
+  afhe:                {family: afhe, use: [staged]}                                      # A0
+  g1_unmasked:         {family: afhe, use: [staged], set: {fuse.renorm: false}}                # G1
+  g2_count_gate:       {family: afhe, use: [staged], set: {model.gate: count}}                 # G2 = F7
+  g3_rule_gate:        {family: afhe, use: [staged], set: {model.gate: rule}}                  # G3
+  g4_fixed_weights:    {family: afhe, use: [staged], set: {model.gate: fixed}}                 # G4 = F5
+  g4_fixed_insample:   {family: afhe, use: [staged], set: {model.gate: fixed, fuse.crossfit: false}}   # 2x2 design (H15)
+  g5_insample_gate:    {family: afhe, use: [staged], set: {fuse.crossfit: false}}              # G5 (and H15)
+  g7_no_reliability:   {family: afhe, use: [staged], set: {fuse.reliability: false}}          # G7
+  g8_no_calibration:   {family: afhe, use: [staged], set: {fuse.calib: false}}                # G8
+  f6_user_gate:        {family: afhe, use: [staged], set: {model.gate: user}}                  # F6
+  f13_stacking:        {family: afhe, use: [staged], set: {model.gate: stack}}                 # F13
+  f14_rrf:             {family: afhe, use: [staged], set: {model.gate: rrf}}                   # F14
+  r1_id_only:          {family: afhe, use: [staged], set: {model.item_repr: id}}               # R1
+  r2_hard_switch:      {family: afhe, use: [staged], set: {model.item_repr: hard}}             # R2
+  e1_no_semantic:      {family: afhe, use: [staged], set: {model.branches: [M, G]}}            # E1
+  e2_no_sequential:    {family: afhe, use: [staged], set: {model.branches: [L, G]}}            # E2
+  e3_no_graph:         {family: afhe, use: [staged], set: {model.branches: [L, M]}}            # E3
+  e4_no_prior:         {family: afhe, use: [staged], set: {model.prior: false}}                # E4
+  e5_standard_graph:   {family: afhe, use: [staged], set: {model.graph: standard}}            # E5
+  x1_gru_encoder:      {family: afhe, use: [staged], set: {model.encoder: gru}}                # X1
 
   # ---- accuracy-only track (thesis 8): the three evidences used ONLY to raise overall accuracy -----------------------------
   #      no simulated cold start, no item-count / availability features, no prior, tuned on warm validation NDCG@10 only
-  afhe_acc:          {family: acc, set: {model.gate: user, train.loss: full, train.p_cold: 0.0, train.p_hist: 0.0, train.lambda_entropy: 0.0}}                                      # AO0
-  acc_no_text:       {family: acc, set: {model.gate: user, train.loss: full, train.p_cold: 0.0, train.p_hist: 0.0, train.lambda_entropy: 0.0, model.branches: [M, G], model.seq_input: id}}   # AO1
-  acc_no_graph:      {family: acc, set: {model.gate: user, train.loss: full, train.p_cold: 0.0, train.p_hist: 0.0, train.lambda_entropy: 0.0, model.branches: [L, M]}}                  # AO2
-  acc_equal_gate:    {family: acc, set: {model.gate: equal, train.loss: full, train.p_cold: 0.0, train.p_hist: 0.0, train.lambda_entropy: 0.0}}                                     # AO3
-  ao8_global_weights: {family: acc, set: {model.gate: fixed, train.loss: full, train.p_cold: 0.0, train.p_hist: 0.0, train.lambda_entropy: 0.0}}                                      # AO8
-  ao14_staged:       {family: acc, set: {model.gate: user, train.loss: full, train.p_cold: 0.0, train.p_hist: 0.0, train.lambda_entropy: 0.0, train.scheme: staged, fuse.crossfit: false, model.prior: false, model.item_repr: hard}}   # AO14 (staged needs the 7.4 representation: `hard` is closest to the joint input)
-  ao19_cosine:       {family: acc, set: {model.gate: user, train.loss: full, train.p_cold: 0.0, train.p_hist: 0.0, train.lambda_entropy: 0.0, model.seq_score: cosine}}              # AO19
-  ao20_free_bias:    {family: acc, set: {model.gate: user, train.loss: full, train.p_cold: 0.0, train.p_hist: 0.0, train.lambda_entropy: 0.0, model.item_bias: free}}                # AO20
-  ao20_count_prior:  {family: acc, set: {model.gate: user, train.loss: full, train.p_cold: 0.0, train.p_hist: 0.0, train.lambda_entropy: 0.0, model.item_bias: count}}               # AO20
+  afhe_acc:          {family: acc, use: [accuracy_only], set: {model.gate: user}}                                      # AO0
+  acc_no_text:       {family: acc, use: [accuracy_only], set: {model.gate: user, model.branches: [M, G], model.seq_input: id}}   # AO1
+  acc_no_graph:      {family: acc, use: [accuracy_only], set: {model.gate: user, model.branches: [L, M]}}                  # AO2
+  acc_equal_gate:    {family: acc, use: [accuracy_only], set: {model.gate: equal}}                                     # AO3
+  ao8_global_weights: {family: acc, use: [accuracy_only], set: {model.gate: fixed}}                                      # AO8
+  ao14_staged:       {family: acc, use: [accuracy_only], set: {model.gate: user, train.scheme: staged, fuse.crossfit: false, model.prior: false, model.item_repr: hard}}   # AO14 (staged needs the 7.4 representation: `hard` is closest to the joint input)
+  ao19_cosine:       {family: acc, use: [accuracy_only], set: {model.gate: user, model.seq_score: cosine}}              # AO19
+  ao20_free_bias:    {family: acc, use: [accuracy_only], set: {model.gate: user, model.item_bias: free}}                # AO20
+  ao20_count_prior:  {family: acc, use: [accuracy_only], set: {model.gate: user, model.item_bias: count}}               # AO20

@@ -37,20 +37,28 @@ def _set(cfg, key, val):
 
 
 def read(path=CONFIG_PATH):
-    """-> (base settings, profiles, variants) exactly as written in the file."""
+    """-> (base settings, profiles, presets, variants) exactly as written in the file."""
     raw = yaml.safe_load(open(path, encoding="utf-8"))
-    return raw, raw.pop("profiles", {}), raw.pop("variants", {})
+    return raw, raw.pop("profiles", {}), raw.pop("presets", {}), raw.pop("variants", {})
 
 
-def _apply_variant(cfg, name, v):
+def _apply_variant(cfg, name, v, presets):
+    """Options of a variant = its presets (`use`, in order) overridden by its own `set`; every option it names is pinned."""
     cfg["variant"], cfg["family"] = name, v["family"]
-    for k, val in v.get("set", {}).items():
+    unknown = [p for p in v.get("use", []) if p not in presets]
+    if unknown:
+        raise KeyError(f"variant '{name}' uses unknown presets {unknown}. Available: {sorted(presets)}")
+    options = {}
+    for preset in v.get("use", []):
+        options.update(presets[preset])
+    options.update(v.get("set", {}))
+    for k, val in options.items():
         _set(cfg, k, val)
         cfg["pinned"].append(k)  # pinned options are never overridden by tuned hyper-parameters
 
 
 def load(path=CONFIG_PATH, profile=None, variant=None, sets=()):
-    cfg, profiles, variants = read(path)
+    cfg, profiles, presets, variants = read(path)
     prof = profile or os.environ.get("AFHE_PROFILE") or ""
     for name in filter(None, prof.split("+")):
         if name not in profiles:
@@ -62,7 +70,7 @@ def load(path=CONFIG_PATH, profile=None, variant=None, sets=()):
     if variant:
         if variant not in variants:
             raise KeyError(f"unknown variant '{variant}'. Available: {sorted(variants)}")
-        _apply_variant(cfg, variant, variants[variant])
+        _apply_variant(cfg, variant, variants[variant], presets)
     for s in sets:
         if "=" not in s:
             raise ValueError(f"--set expects key=value, got '{s}'")
@@ -77,7 +85,7 @@ def load(path=CONFIG_PATH, profile=None, variant=None, sets=()):
         assert all(n in variants for n in names), f"{where} names unknown variants: {[n for n in names if n not in variants]}"
     for name, v in variants.items():  # every variant must be valid, so typos surface immediately
         c = copy.deepcopy(base)
-        _apply_variant(c, name, v)
+        _apply_variant(c, name, v, presets)
         validate(_wrap(c))
     return cfg
 

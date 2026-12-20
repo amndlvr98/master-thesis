@@ -26,7 +26,7 @@ Put the Amazon Electronics files in `data/raw/`: `Electronics.jsonl.gz` and `met
 
 ## 2. Configuration (one file)
 `configs/config.yaml`: Part A = stage settings in pipeline order (each block says what it controls), Part B = profiles (`cpu`, `colab`, `quick`, `selftest`, modifier `main`),
-Part C = variants (baselines, AFHE-Rec, ablations A1-A13, the accuracy model `afhe_acc` and its ablations).
+Part C = variants (baselines, AFHE-Rec `afhe`, its ablations G/R/E/X/F, the accuracy model `afhe_acc` and its AO ablations); Part B2 = presets that variants share (`use: [staged]`).
 Precedence: file < `--profile` < `--variant` < `--set section.option=value`.
 ```bash
 python -m afhe config --profile cpu --variant afhe_acc        # resolved configuration
