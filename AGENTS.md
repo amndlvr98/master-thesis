@@ -12,4 +12,5 @@ Spec: `docs/PROPOSAL.md` (the thesis, version 3). Code: package `afhe/`, one mod
 6. Every stage must be covered by `python -m afhe selftest` (synthetic data, no download). Do not claim results that were not computed.
 7. The sequence backbone is SASRec (GRU optional). `afhe_acc` (family acc) is accuracy-only: no cold-start / long-tail components. `afhe` (family afhe) is trained in the three stages of thesis 7.9 (`train.scheme: staged`); the joint gated model of the preliminary study is family `proto`.
 8. Never use behaviour-derived item fields (ratings, also-bought) as item text (thesis 6.5).
-9. Every comparison reads seed-level, per-user ranks from the database (two-level, item-clustered bootstrap; thesis 7.15). The operating point gamma* and every strongest-baseline choice use VALIDATION only.
+9. `python -m pytest -q` (tests/, needs `pip install -r requirements-dev.txt`) must pass next to `python -m afhe selftest`; new pure functions get a test.
+10. Every comparison reads seed-level, per-user ranks from the database (two-level, item-clustered bootstrap; thesis 7.15). The operating point gamma* and every strongest-baseline choice use VALIDATION only.
