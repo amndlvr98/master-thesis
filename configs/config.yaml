@@ -171,6 +171,13 @@ eval:
   ks: [5, 10, 20, 50, 100]   # cut-offs of NDCG / Recall / Precision. Primary: Sparse Recall@50, cold-pool Recall@20, NDCG@10 (5.4); the rest are K-curves (7.14)
   batch_users: 64         # users scored per batch (memory: batch x n_items)
   n_test_users: null      # null = all test users (a fixed random subset otherwise; cost = users x items x model)
+  gammas: [0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0, 1.1, 1.2, 1.3, 1.4, 1.5]   # grid of the prior / item-term strength; must contain 0 (7.10)
+  gamma_bootstrap: 1000   # resamples of the validation bounds in the operating-point rule
+  prior_from: prior       # variant whose prior b is the item term of the "+P" views
+  adjust:                 # baselines that ALSO get an additive item term tuned on validation like gamma (7.12): p = "+P" prior, c = "+C" cold offset, b = "+B" count penalty
+    p: [gru4rec, sasrec, sasrec_text, lightgcn, content_only, concat_fusion, f2_additive, f4_concat_avail]
+    c: [sasrec_text, content_only, concat_fusion]
+    b: [sasrec, sasrec_text]
 
 # ------------------------------------------------------------------------------------------------------
 # STAGE 7  analyze   (thesis 7.15-7.16)     python -m afhe analyze      gate analysis + efficiency
@@ -192,7 +199,7 @@ analysis:
 stats:
   bootstrap: 10000        # paired bootstrap resamples over users (per-user metrics averaged over seeds)
   alpha: 0.05
-  delta_rel: 0.01         # non-inferiority margin: allowed relative NDCG@10 loss overall (fix it BEFORE looking at test results)
+  delta_rel: 0.03         # non-inferiority margin (thesis 7.15: 3% relative; must exceed twice the seed standard deviation, appendix C): allowed relative NDCG@10 loss overall (fix it BEFORE looking at test results)
   best_baseline_from: [popularity, knn, prior, gru4rec, sasrec, sasrec_text, lightgcn, content_only, concat_fusion, f2_additive, f4_concat_avail]   # pool for P1-P3 (plain models)
   single_branch: [gru4rec, sasrec, sasrec_text, lightgcn, content_only, knn]      # H2: best single-branch model
   acc_baselines: [popularity, gru4rec, sasrec, sasrec_text, lightgcn, content_only, concat_fusion]                      # pool for ACC1-ACC3
@@ -236,6 +243,8 @@ profiles:
     model.gate_hidden: 16
     model.sasrec.layers: 1
     eval.batch_users: 32
+    eval.gammas: [0.0, 0.5, 1.0]
+    eval.gamma_bootstrap: 50
     tune.trials: 2
     tune.space.d_f: [16, 32]   # must not exceed the 64-dim hash embeddings
     stats.bootstrap: 200

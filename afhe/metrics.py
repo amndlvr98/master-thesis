@@ -121,6 +121,16 @@ def metric_rows(ranks, seg_ids, ks, n_pool=None):
     return rows
 
 
+def macro_weights(seg_ids):
+    """Per-user weights w with mean(w x) = warm-macro mean of x (equal weight for Head, Mid, Tail and Few-shot; Cold users 0): the macro endpoint stays a
+    paired per-user quantity, so it can be bootstrapped like any other (thesis 5.4, P3)."""
+    w, present = np.zeros(len(seg_ids)), [k for k in range(4) if (seg_ids == k).any()]
+    for k in present:
+        m = seg_ids == k
+        w[m] = len(seg_ids) / (len(present) * m.sum())
+    return w
+
+
 def pool_rows(r_cold, r_warm, seg_ids, ks, n_cold, n_warm):
     """Cold targets ranked among the cold items only (6.5): metrics + MPR -> `cold_rows`; cold-to-warm ranking probability (CWP, 7.14: the share of warm
     candidates a cold target outranks, 0.5 = chance) -> `cwp_rows`."""

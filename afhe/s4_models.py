@@ -387,6 +387,29 @@ class PriorOnly(nn.Module):
         return _item(self.b(), cand, users.shape[0]), None
 
 
+class Adjust(nn.Module):
+    """A baseline with one additive item term (stage 6 views, thesis 7.12): score = z(s) + w x, s standardised per user over the items, x an item vector.
+    "+P" x = standardised log content-predicted prior, "+C" x = cold-item indicator (the single offset of the calibration baseline), "+B" x = -log(1 + n)
+    standardised (the count penalty of the boosting baseline). w is tuned on validation by the same rule as gamma (7.10), so a gain of the proposed model
+    is not credited to the prior."""
+    def __init__(self, model, x):
+        super().__init__()
+        self.model, self.w = model, 0.0
+        self.register_buffer("x", x)
+
+    def decomp(self, users, hist):
+        s, _ = self.model(users, hist, None)
+        s0 = (s - s.mean(-1, keepdim=True)) / s.std(-1, keepdim=True).clamp(min=1e-6)
+        return s0, self.x[1:].expand_as(s0)
+
+    def set_w(self, w):
+        self.w = w
+
+    def forward(self, users, hist, cand=None, step=None):
+        s0, x = self.decomp(users, hist)
+        return s0 + self.w * x, None
+
+
 BIN_EDGES = (1, 2, 3, 4, 5, 6, 11, 21, 51)   # count bins n = 0, 1, 2, 3, 4, 5, 6-10, 11-20, 21-50, >50 (thesis 7.18b); also the bins of the reliability tables
 
 
@@ -490,6 +513,9 @@ class Fused(nn.Module):
         _, parts = self.net(users, hist, None)
         s0, x, _ = self.fuser(parts, hist)
         return s0, x
+
+    def set_w(self, w):
+        self.fuser.gamma.data.fill_(w)
 
     def forward(self, users, hist, cand=None, step=None):
         _, parts = self.net(users, hist, cand, step)

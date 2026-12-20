@@ -99,6 +99,11 @@ def post(db, cfg):
     assert db.scalar("SELECT COUNT(*) FROM metrics WHERE split='test' AND segment='warm_macro' AND metric='ndcg@10'") == n_runs, "warm-macro NDCG missing"
     assert db.scalar("SELECT COUNT(*) FROM metrics WHERE split='test' AND segment='all' AND metric='mpr'") == n_runs, "mean percentile rank missing"
     assert db.scalar("SELECT COUNT(*) FROM metrics WHERE split='test' AND metric='sparse_precision@10'") == n_runs, "sparse precision missing"
+    staged = sum(1 for v in VARIANTS if C.load(profile="selftest", variant=v).train.scheme == "staged")
+    assert db.scalar("SELECT COUNT(*) FROM operating WHERE view=''") == staged, "operating point missing for some staged runs"
+    assert db.scalar("SELECT COUNT(*) FROM operating WHERE view='p'") == len(cfg.eval.adjust.p), "+P views missing"
+    assert db.scalar("SELECT COUNT(*) FROM frontier WHERE view='' AND split='test'") > 0, "no frontier rows"
+    assert db.scalar("SELECT COUNT(DISTINCT run_id) FROM ranks WHERE split='val'") >= n_runs, "validation ranks missing"
     assert db.scalar("SELECT COUNT(*) FROM gate WHERE grp='segment'") > 0, "no gate statistics"
     assert db.scalar("SELECT COUNT(*) FROM efficiency") == len(VARIANTS), "efficiency missing for some variants"
     assert db.scalar("SELECT COUNT(*) FROM hypotheses") == 7, "hypotheses missing"

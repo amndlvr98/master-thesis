@@ -43,6 +43,11 @@ MIGRATIONS = [
     """
     CREATE TABLE ckpt(key TEXT PRIMARY KEY, epoch INTEGER, data BLOB);
     """,
+    """
+    CREATE TABLE operating(run_id INTEGER, view TEXT, gamma REAL, feasible INTEGER, ref TEXT, info TEXT, PRIMARY KEY(run_id, view));
+    CREATE TABLE frontier(run_id INTEGER, view TEXT, split TEXT, gamma REAL, segment TEXT, metric TEXT, value REAL);
+    CREATE INDEX ix_frontier ON frontier(run_id, view, split);
+    """,
 ]
 
 

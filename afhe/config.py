@@ -110,6 +110,9 @@ def validate(cfg):
     assert t.scheme == "joint" or t.loss == "full", "train.scheme: staged trains every expert with the full softmax (set train.loss: full)"
     assert m.item_repr in ("shrinkage", "hard", "id") and m.graph in ("leakfree", "standard"), f"model.item_repr={m.item_repr!r} / model.graph={m.graph!r}"
     assert m.seq_score in ("dot", "cosine") and m.item_bias in ("none", "free", "count") and m.concat_op in ("cat", "mean"), "model.seq_score / item_bias / concat_op invalid"
+    assert 0 in cfg.eval.gammas, "eval.gammas must contain 0 (the unaugmented model)"
+    for v, names in cfg.eval.adjust.items():
+        assert v in ("p", "c", "b"), f"eval.adjust.{v}: views are p, c, b"
     assert m.d_t >= 1 and 0 < m.message_frac < 1 and m.kappa0 > 0, "model.d_t >= 1, 0 < message_frac < 1, kappa0 > 0"
     assert t.loss in ("sampled", "full"), f"train.loss={t.loss!r}"
     assert m.fusion in ("score", "representation"), f"model.fusion={m.fusion!r}"
