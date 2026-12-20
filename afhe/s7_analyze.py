@@ -89,8 +89,8 @@ def analyze_gate(db, cfg, data, log, dev, force):
         if not force and db.scalar("SELECT 1 FROM gate WHERE run_id=? LIMIT 1", (r["id"],)):
             continue
         model, _ = restore(db, r["id"], data, dev)
-        if len(getattr(model, "K", [])) < 2:
-            continue
+        if len(getattr(model, "K", [])) < 2 or getattr(model.fuser if hasattr(model, "fuser") else model, "mode", None) in ("stack", "rrf"):
+            continue                                                  # a single expert or a gate-free fusion has no gate weights to analyse
         acc, B = GateAcc(p.n_items, len(model.K)), cfg.eval.batch_users
         with torch.no_grad():
             for s in bar(range(0, len(users), B), desc=f"gate {r['variant']} s{r['seed']}", unit="batch", leave=False):

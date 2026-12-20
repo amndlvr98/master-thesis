@@ -48,12 +48,14 @@ def check(db, cfg):
     return n, p
 
 
-VARIANTS = ["popularity", "gru4rec", "sasrec", "sasrec_text", "lightgcn", "content_only", "concat_fusion", "afhe", "a1_count_gate", "a4_no_semantic", "a5_no_graph",
-            "a7_repr_fusion", "a8_fixed_weights", "a9_rule_gate", "afhe_acc", "acc_no_text", "acc_no_graph", "acc_equal_gate"]
+VARIANTS = ["popularity", "knn", "prior", "gru4rec", "sasrec", "sasrec_text", "lightgcn", "content_only", "concat_fusion", "f2_additive", "f4_concat_avail", "proto",
+            "afhe", "g1_unmasked", "g2_count_gate", "g3_rule_gate", "g4_fixed_weights", "g5_insample_gate", "f6_user_gate", "f13_stacking", "f14_rrf", "r1_id_only",
+            "r2_hard_switch", "e1_no_semantic", "e3_no_graph", "e4_no_prior", "e5_standard_graph", "afhe_acc", "acc_no_text", "acc_equal_gate", "ao8_global_weights",
+            "ao14_staged", "ao19_cosine", "ao20_free_bias", "ao20_count_prior"]
 
 
 def models(db, cfg, sets):
-    """Stages 4-5: tune AFHE (2 trials), train one run of every model family/fusion variant, check storage and restore."""
+    """Stages 4-5: tune AFHE (2 trials), train one run of every model family / ablation (staged ones with cross-fitted gates), check storage and restore."""
     from . import s5_train as S
     from .data import load_data
     cfg_of, data, quiet = (lambda v: C.load(profile="selftest", variant=v, sets=sets)), load_data(db, cfg), (lambda s: Logger(db, s, quiet=True))
@@ -64,7 +66,7 @@ def models(db, cfg, sets):
     assert {r["variant"] for r in rows} == set(VARIANTS), "a variant has no final run"
     assert all(np.isfinite(r["val_warm"]) and np.isfinite(r["val_cold"]) for r in rows), "non-finite validation score"
     assert db.scalar("SELECT COUNT(*) FROM models") == sum(1 for r in rows if r["n_params"]), "stored model weights missing"
-    for v in ("afhe", "a7_repr_fusion", "afhe_acc"):  # a stored model must reproduce its validation score
+    for v in ("afhe", "f13_stacking", "proto", "afhe_acc"):  # a stored model (staged: experts + gate + reliability tables) must reproduce its validation score
         rid = db.scalar("SELECT id FROM runs WHERE variant=? AND kind='final'", (v,))
         model, c = S.restore(db, rid, data)
         got, want = S._val(model, data, c, "cpu")["warm"], db.scalar("SELECT val_warm FROM runs WHERE id=?", (rid,))

@@ -125,12 +125,14 @@ train:
   lambda_aux: 0.3         # weight of the auxiliary losses of each single branch
   lambda_entropy: 0.0     # gate entropy regulariser
   seeds: [1, 2, 3, 4, 5]  # final runs
-  variants: [popularity, gru4rec, sasrec, sasrec_text, lightgcn, content_only, concat_fusion, afhe, a1_count_gate, a2_no_cold_sim, a3_no_aux_loss,
-             a4_no_semantic, a5_no_graph, a6_id_only_seq, a7_repr_fusion, a8_fixed_weights, a9_rule_gate, a10_gru_encoder, a11_no_edge_dropout,
-             a12_no_text_quality, a13_df128, afhe_acc, acc_no_text, acc_no_graph, acc_equal_gate]   # `python -m afhe train` trains all of them (ablations use AFHE's tuned hyper-parameters)
+  variants: [popularity, knn, prior, gru4rec, gru4rec_text, sasrec, sasrec_text, lightgcn, content_only, concat_fusion, f2_additive, f4_concat_avail, proto,
+             afhe, g1_unmasked, g2_count_gate, g3_rule_gate, g4_fixed_weights, g4_fixed_insample, g5_insample_gate, g7_no_reliability, g8_no_calibration,
+             f6_user_gate, f13_stacking, f14_rrf, r1_id_only, r2_hard_switch, e1_no_semantic, e2_no_sequential, e3_no_graph, e4_no_prior, e5_standard_graph,
+             x1_gru_encoder, afhe_acc, acc_no_text, acc_no_graph, acc_equal_gate, ao8_global_weights, ao14_staged, ao19_cosine, ao20_free_bias, ao20_count_prior]
+             # `python -m afhe train` trains all of them (variants without their own tuning use the hyper-parameters of their family's main model)
 tune:
   trials: 6               # random-search trials per model (same budget for every model, validation only)
-  models: [gru4rec, sasrec, sasrec_text, lightgcn, content_only, concat_fusion, a8_fixed_weights, a9_rule_gate, afhe, afhe_acc]   # tuned individually
+  models: [gru4rec, sasrec, sasrec_text, lightgcn, content_only, concat_fusion, proto, afhe, afhe_acc]   # tuned individually; the others inherit (ablations: afhe)
   space:                  # sampled values; a model only uses the keys that apply to it
     lr: [0.0003, 0.001, 0.003]
     weight_decay: [0.0, 0.00001]
@@ -146,6 +148,23 @@ tune:
     loss: [sampled, full]    # only for models that can afford the full softmax (seq, lightgcn); acc pins it
 
 # ------------------------------------------------------------------------------------------------------
+# STAGE 5b  staged training: gate on out-of-fold scores     (thesis 7.7-7.9)     part of  python -m afhe tune | train  (train.scheme: staged)
+# ------------------------------------------------------------------------------------------------------
+fuse:
+  crossfit: true          # item-blocked cross-fitting (I1); false = the gate is trained on in-sample scores of the final experts (G5)
+  folds: 5                # item folds K (appendix B: 3 or 5); every fold costs one more expert training per run
+  renorm: true            # softmax over the available experts only (I2); false = unmasked gate (G1)
+  calib: true             # reliability-conditioned affine calibration alpha_k s_k + beta_k (G8 = false)
+  reliability: true       # out-of-fold reliability tables rho_k(count bin) as gate features (G7 = false)
+  epochs: 30              # gate training: up to this many epochs, early stopping on held-out cross-entropy
+  patience: 5
+  lr: 0.003
+  batch_users: 16         # targets per gate batch (memory: batch x n_items x features)
+  holdout: 0.2            # share of the gate targets held out for early stopping
+  max_examples: 20000     # pseudo-cold targets (all folds together) / in-sample targets used to train the gate
+  gamma_train: 1.0        # prior strength during gate training; the final gamma* is chosen by the operating-point rule in stage 6
+
+# ------------------------------------------------------------------------------------------------------
 # STAGE 6  eval      (thesis 7.12-7.13)     python -m afhe eval         full ranking over ALL items (history excluded), never sampled; stores ranks + metrics
 # ------------------------------------------------------------------------------------------------------
 eval:
@@ -157,12 +176,12 @@ eval:
 # STAGE 7  analyze   (thesis 7.15-7.16)     python -m afhe analyze      gate analysis + efficiency
 # ------------------------------------------------------------------------------------------------------
 analysis:
-  gate_models: [afhe, a1_count_gate, a9_rule_gate, afhe_acc]   # variants whose gate is analysed (per segment, vs log count, history length, text quality)
+  gate_models: [afhe, g2_count_gate, g3_rule_gate, f6_user_gate, afhe_acc]   # variants whose gate is analysed (per segment, vs log count, history length, text quality)
   gate_users: 500         # test users used for the gate analysis (all items are scored for each of them)
   gate_bins: 8            # bins of log(1+n_i) for the gate-vs-count curve
-  ablations: [a1_count_gate, a2_no_cold_sim, a3_no_aux_loss, a4_no_semantic, a5_no_graph, a6_id_only_seq, a7_repr_fusion, a8_fixed_weights,
-              a9_rule_gate, a10_gru_encoder, a11_no_edge_dropout, a12_no_text_quality, a13_df128]    # compared with A0 = afhe in the stats stage
-  acc_ablations: [acc_no_text, acc_no_graph, acc_equal_gate]                                          # compared with afhe_acc
+  ablations: [g1_unmasked, g2_count_gate, g3_rule_gate, g4_fixed_weights, g4_fixed_insample, g5_insample_gate, g7_no_reliability, g8_no_calibration, f6_user_gate, f13_stacking,
+              f14_rrf, r1_id_only, r2_hard_switch, e1_no_semantic, e2_no_sequential, e3_no_graph, e4_no_prior, e5_standard_graph, x1_gru_encoder]   # compared with A0 = afhe in the stats stage
+  acc_ablations: [acc_no_text, acc_no_graph, acc_equal_gate, ao8_global_weights, ao14_staged, ao19_cosine, ao20_free_bias, ao20_count_prior]                                          # compared with afhe_acc
 
 # ------------------------------------------------------------------------------------------------------
 # STAGE 8  stats     (thesis 7.14)          python -m afhe stats
@@ -174,9 +193,9 @@ stats:
   bootstrap: 10000        # paired bootstrap resamples over users (per-user metrics averaged over seeds)
   alpha: 0.05
   delta_rel: 0.01         # non-inferiority margin: allowed relative NDCG@10 loss overall (fix it BEFORE looking at test results)
-  best_baseline_from: [gru4rec, sasrec, sasrec_text, lightgcn, content_only, concat_fusion, a8_fixed_weights, a9_rule_gate]   # pool for P1-P3
-  single_branch: [gru4rec, sasrec, sasrec_text, lightgcn, content_only]      # H2: best single-branch model
-  acc_baselines: [gru4rec, sasrec, sasrec_text, lightgcn, content_only, concat_fusion]                      # pool for ACC1-ACC3
+  best_baseline_from: [popularity, knn, prior, gru4rec, sasrec, sasrec_text, lightgcn, content_only, concat_fusion, f2_additive, f4_concat_avail]   # pool for P1-P3 (plain models)
+  single_branch: [gru4rec, sasrec, sasrec_text, lightgcn, content_only, knn]      # H2: best single-branch model
+  acc_baselines: [popularity, gru4rec, sasrec, sasrec_text, lightgcn, content_only, concat_fusion]                      # pool for ACC1-ACC3
 
 # ------------------------------------------------------------------------------------------------------
 # STAGE 9  report    (browser)              python -m afhe report
@@ -208,6 +227,11 @@ profiles:
     train.n_neg: 20
     model.d_f: 16
     model.d_t: 16
+    fuse.folds: 2
+    fuse.epochs: 2
+    fuse.max_examples: 400
+    fuse.batch_users: 16
+    fuse.patience: 2
     model.psi_dim: 4
     model.gate_hidden: 16
     model.sasrec.layers: 1
@@ -247,33 +271,52 @@ profiles:
 #  families: popularity | seq (single sequence model) | lightgcn | concat | afhe
 # ======================================================================================================
 variants:
-  # ---- baselines ----------------------------------------------------------------------------------------
+  # ---- baselines (thesis 7.12) ----------------------------------------------------------------------------
   popularity:        {family: popularity}
+  knn:               {family: knn}                                                          # training-free semantic kNN
+  prior:             {family: prior, set: {train.loss: full}}                               # content-predicted popularity (the prior b alone)
   gru4rec:           {family: seq, set: {model.encoder: gru, model.seq_input: id}}
+  gru4rec_text:      {family: seq, set: {model.encoder: gru, model.seq_input: id_text}}     # H1 with a GRU encoder
   sasrec:            {family: seq, set: {model.encoder: sasrec, model.seq_input: id}}
-  sasrec_text:       {family: seq, set: {model.encoder: sasrec, model.seq_input: id_text}}   # SASRec with ID + text input (H1)
+  sasrec_text:       {family: seq, set: {model.encoder: sasrec, model.seq_input: id_text}}  # SASRec with ID + text input (H1)
   lightgcn:          {family: lightgcn}
-  content_only:      {family: seq, set: {model.seq_input: text}}   # text-embedding sequence model, no ID embeddings
-  concat_fusion:     {family: concat}                                                      # concatenate [text, sequence, graph] -> one scorer
-  # ---- proposed model and ablations (thesis 7.16) -------------------------------------------------------
-  afhe:                {family: afhe}                                                                  # A0
-  a1_count_gate:       {family: afhe, set: {model.gate: count}}                                        # gate sees counts only
-  a2_no_cold_sim:      {family: afhe, set: {train.p_cold: 0.0, train.p_hist: 0.0}}                     # no simulated cold start
-  a3_no_aux_loss:      {family: afhe, set: {train.lambda_aux: 0.0}}                                    # no auxiliary branch losses
-  a4_no_semantic:      {family: afhe, set: {model.branches: [M, G]}}                                   # no semantic branch
-  a5_no_graph:         {family: afhe, set: {model.branches: [L, M]}}                                   # no collaborative branch
-  a6_id_only_seq:      {family: afhe, set: {model.seq_input: id}}                                      # sequence input without text
-  a7_repr_fusion:      {family: afhe, set: {model.fusion: representation}}                             # representation-level fusion
-  a8_fixed_weights:    {family: afhe, set: {model.gate: fixed}}                                        # = tuned global fixed-weight baseline
-  a9_rule_gate:        {family: afhe, set: {model.gate: rule}}                                         # = count-rule gate baseline
-  a10_gru_encoder:     {family: afhe, set: {model.encoder: gru}}                                        # other sequence encoder
-  a11_no_edge_dropout: {family: afhe, set: {train.edge_dropout: 0.0}}
-  a12_no_text_quality: {family: afhe, set: {model.text_quality: false}}
-  a13_df128:           {family: afhe, set: {model.d_f: 128}}
+  content_only:      {family: seq, set: {model.seq_input: text}}                            # text-embedding sequence model, no ID embeddings
+  concat_fusion:     {family: concat}                                                       # F0: concatenate [text, sequence, graph] -> one scorer
+  f2_additive:       {family: concat, set: {model.concat_op: mean}}                         # F2: mean of the branch vectors instead of the concatenation
+  f4_concat_avail:   {family: concat, set: {model.concat_avail: true}}                      # F4: concatenation + availability flags and log-counts as inputs
+  proto:             {family: proto}                                                        # the gated prototype of the preliminary study: joint training, simulated cold start (the failure of 1.3)
 
-  # ---- accuracy-focused hybrid: the three evidences used ONLY to beat the baselines on overall accuracy -------------------
-  #      no simulated cold start, no item-count / cold features, no stratified negatives, tuned on warm validation NDCG@10 only
-  afhe_acc:          {family: acc, set: {model.gate: user, train.loss: full, train.p_cold: 0.0, train.p_hist: 0.0, train.lambda_entropy: 0.0}}
-  acc_no_text:       {family: acc, set: {model.gate: user, train.loss: full, train.p_cold: 0.0, train.p_hist: 0.0, train.lambda_entropy: 0.0, model.branches: [M, G], model.seq_input: id}}
-  acc_no_graph:      {family: acc, set: {model.gate: user, train.loss: full, train.p_cold: 0.0, train.p_hist: 0.0, train.lambda_entropy: 0.0, model.branches: [L, M]}}
-  acc_equal_gate:    {family: acc, set: {model.gate: equal, train.loss: full, train.p_cold: 0.0, train.p_hist: 0.0, train.lambda_entropy: 0.0}}
+  # ---- the proposed model and its ablations (thesis 7.16): family afhe = three stages of 7.9, `staged` below ---------------
+  #      staged = {train.scheme: staged, train.loss: full, train.p_cold: 0.0, train.p_hist: 0.0}   (repeated in every entry: the file has no anchors for readability)
+  afhe:                {family: afhe, set: {train.scheme: staged, train.loss: full, train.p_cold: 0.0, train.p_hist: 0.0}}                                      # A0
+  g1_unmasked:         {family: afhe, set: {train.scheme: staged, train.loss: full, train.p_cold: 0.0, train.p_hist: 0.0, fuse.renorm: false}}                # G1
+  g2_count_gate:       {family: afhe, set: {train.scheme: staged, train.loss: full, train.p_cold: 0.0, train.p_hist: 0.0, model.gate: count}}                 # G2 = F7
+  g3_rule_gate:        {family: afhe, set: {train.scheme: staged, train.loss: full, train.p_cold: 0.0, train.p_hist: 0.0, model.gate: rule}}                  # G3
+  g4_fixed_weights:    {family: afhe, set: {train.scheme: staged, train.loss: full, train.p_cold: 0.0, train.p_hist: 0.0, model.gate: fixed}}                 # G4 = F5
+  g4_fixed_insample:   {family: afhe, set: {train.scheme: staged, train.loss: full, train.p_cold: 0.0, train.p_hist: 0.0, model.gate: fixed, fuse.crossfit: false}}   # 2x2 design (H15)
+  g5_insample_gate:    {family: afhe, set: {train.scheme: staged, train.loss: full, train.p_cold: 0.0, train.p_hist: 0.0, fuse.crossfit: false}}              # G5 (and H15)
+  g7_no_reliability:   {family: afhe, set: {train.scheme: staged, train.loss: full, train.p_cold: 0.0, train.p_hist: 0.0, fuse.reliability: false}}          # G7
+  g8_no_calibration:   {family: afhe, set: {train.scheme: staged, train.loss: full, train.p_cold: 0.0, train.p_hist: 0.0, fuse.calib: false}}                # G8
+  f6_user_gate:        {family: afhe, set: {train.scheme: staged, train.loss: full, train.p_cold: 0.0, train.p_hist: 0.0, model.gate: user}}                  # F6
+  f13_stacking:        {family: afhe, set: {train.scheme: staged, train.loss: full, train.p_cold: 0.0, train.p_hist: 0.0, model.gate: stack}}                 # F13
+  f14_rrf:             {family: afhe, set: {train.scheme: staged, train.loss: full, train.p_cold: 0.0, train.p_hist: 0.0, model.gate: rrf}}                   # F14
+  r1_id_only:          {family: afhe, set: {train.scheme: staged, train.loss: full, train.p_cold: 0.0, train.p_hist: 0.0, model.item_repr: id}}               # R1
+  r2_hard_switch:      {family: afhe, set: {train.scheme: staged, train.loss: full, train.p_cold: 0.0, train.p_hist: 0.0, model.item_repr: hard}}             # R2
+  e1_no_semantic:      {family: afhe, set: {train.scheme: staged, train.loss: full, train.p_cold: 0.0, train.p_hist: 0.0, model.branches: [M, G]}}            # E1
+  e2_no_sequential:    {family: afhe, set: {train.scheme: staged, train.loss: full, train.p_cold: 0.0, train.p_hist: 0.0, model.branches: [L, G]}}            # E2
+  e3_no_graph:         {family: afhe, set: {train.scheme: staged, train.loss: full, train.p_cold: 0.0, train.p_hist: 0.0, model.branches: [L, M]}}            # E3
+  e4_no_prior:         {family: afhe, set: {train.scheme: staged, train.loss: full, train.p_cold: 0.0, train.p_hist: 0.0, model.prior: false}}                # E4
+  e5_standard_graph:   {family: afhe, set: {train.scheme: staged, train.loss: full, train.p_cold: 0.0, train.p_hist: 0.0, model.graph: standard}}            # E5
+  x1_gru_encoder:      {family: afhe, set: {train.scheme: staged, train.loss: full, train.p_cold: 0.0, train.p_hist: 0.0, model.encoder: gru}}                # X1
+
+  # ---- accuracy-only track (thesis 8): the three evidences used ONLY to raise overall accuracy -----------------------------
+  #      no simulated cold start, no item-count / availability features, no prior, tuned on warm validation NDCG@10 only
+  afhe_acc:          {family: acc, set: {model.gate: user, train.loss: full, train.p_cold: 0.0, train.p_hist: 0.0, train.lambda_entropy: 0.0}}                                      # AO0
+  acc_no_text:       {family: acc, set: {model.gate: user, train.loss: full, train.p_cold: 0.0, train.p_hist: 0.0, train.lambda_entropy: 0.0, model.branches: [M, G], model.seq_input: id}}   # AO1
+  acc_no_graph:      {family: acc, set: {model.gate: user, train.loss: full, train.p_cold: 0.0, train.p_hist: 0.0, train.lambda_entropy: 0.0, model.branches: [L, M]}}                  # AO2
+  acc_equal_gate:    {family: acc, set: {model.gate: equal, train.loss: full, train.p_cold: 0.0, train.p_hist: 0.0, train.lambda_entropy: 0.0}}                                     # AO3
+  ao8_global_weights: {family: acc, set: {model.gate: fixed, train.loss: full, train.p_cold: 0.0, train.p_hist: 0.0, train.lambda_entropy: 0.0}}                                      # AO8
+  ao14_staged:       {family: acc, set: {model.gate: user, train.loss: full, train.p_cold: 0.0, train.p_hist: 0.0, train.lambda_entropy: 0.0, train.scheme: staged, fuse.crossfit: false, model.prior: false, model.item_repr: hard}}   # AO14 (staged needs the 7.4 representation: `hard` is closest to the joint input)
+  ao19_cosine:       {family: acc, set: {model.gate: user, train.loss: full, train.p_cold: 0.0, train.p_hist: 0.0, train.lambda_entropy: 0.0, model.seq_score: cosine}}              # AO19
+  ao20_free_bias:    {family: acc, set: {model.gate: user, train.loss: full, train.p_cold: 0.0, train.p_hist: 0.0, train.lambda_entropy: 0.0, model.item_bias: free}}                # AO20
+  ao20_count_prior:  {family: acc, set: {model.gate: user, train.loss: full, train.p_cold: 0.0, train.p_hist: 0.0, train.lambda_entropy: 0.0, model.item_bias: count}}               # AO20

@@ -22,6 +22,8 @@ APPLIES = {"seq": {"lr", "weight_decay", "dropout", "d_f", "loss"}, "lightgcn": 
            "concat": {"lr", "weight_decay", "dropout", "d_f", "edge_dropout", "p_cold"}, "proto": set(HP_SECTION) - {"loss", "p_delta", "distill"},
            "afhe": {"lr", "weight_decay", "dropout", "d_f", "p_delta", "distill", "weight_floor", "lambda_entropy"},
            "acc": {"lr", "weight_decay", "dropout", "d_f", "edge_dropout", "lambda_aux", "weight_floor", "loss"}, "popularity": set(), "knn": set(), "prior": set()}
+NO_TRAIN = ("popularity", "knn")            # no parameters: one run (seed 0)
+NO_TUNE = NO_TRAIN + ("prior",)             # no hyper-parameters worth tuning
 COLD_AWARE = ("afhe", "proto", "concat")  # families designed for cold start: tuned on warm + cold validation; all others on warm validation only
 
 
@@ -98,7 +100,7 @@ def _loss(score, parts, cfg, target, mask):
     t = cfg.train
     ce = lambda x: F.cross_entropy(x if mask is None else x.masked_fill(mask, float("-inf")), target)
     loss = ce(score)
-    if cfg.family in ("afhe", "acc") and parts is not None and parts["g"] is not None:
+    if cfg.family in ("afhe", "proto", "acc") and parts is not None and parts["g"] is not None:
         if t.lambda_aux > 0:
             loss = loss + t.lambda_aux * sum(ce(s) for s in parts["S"])
         if t.lambda_entropy > 0:  # keeps the gate from collapsing onto one branch
@@ -148,7 +150,7 @@ def fit(cfg, data, dev, seed, log=None, desc="", db=None, key=None, epochs=None,
     torch.manual_seed(seed)
     t, rng, t0 = cfg.train, np.random.default_rng(seed), time.time()
     E = epochs or t.epochs
-    model = build_model(cfg, data).to(dev)
+    model = build_model(cfg, data, bare=True).to(dev)
     params = [q for q in model.parameters() if q.requires_grad]
     info = {"n_params": int(sum(q.numel() for q in params)), "history": [], "best_epoch": 0}
     if not params:  # popularity
@@ -253,9 +255,10 @@ def restore(db, run_id, data, dev="cpu"):
 # ---------------------------------------------------------------- stage entry points
 def execute(db, c, data, dev, kind, seed, trial, hp, key, log=None, desc=""):
     """Train one job and store its run (+ weights for final runs); the epoch checkpoint is dropped once the run is stored."""
-    model, info = fit(c, data, dev, seed, log, desc, db, key)
+    from .s5_fuse import fit_staged
+    model, info = (fit_staged if c.train.scheme == "staged" and c.family in ("afhe", "acc") else fit)(c, data, dev, seed, log, desc, db, key)
     record_run(db, c, kind, seed, trial, hp, key, data.id, info, pack(model) if kind == "final" and info["n_params"] else None)
-    db.run("DELETE FROM ckpt WHERE key=?", (key,))
+    db.run("DELETE FROM ckpt WHERE key=? OR key LIKE ?", (key, key + "/%"))     # staged jobs keep one checkpoint per expert net (key/base, key/f0 ...)
     db.commit()
 
 
@@ -270,7 +273,7 @@ def run_job(cfg, db, log, data, job):
 
 def submit(cfg, db, log, data, dev, v, c, kind, seed, trial, hp, key, spawn, desc):
     """Run one job in-process, or (spawn) in a fresh process that is retried if it crashes. The result is read back from the database."""
-    if spawn is None or c.family == "popularity":
+    if spawn is None or c.family in NO_TRAIN:
         return execute(db, c, data, dev, kind, seed, trial, hp, key, log.child(f"train {v} s{seed}") if kind == "final" else None, desc)
     for attempt in range(1 + cfg.compute.retries):
         if spawn(v, {"kind": kind, "seed": seed, "trial": trial, "hp": hp, "key": key}) and db.one("SELECT 1 FROM runs WHERE key=? AND status='done'", (key,)):
@@ -285,7 +288,7 @@ def _eta(done, ran, total, t0):
 
 def best_hp(db, cfg, name, family, data):
     """Tuned hyper-parameters: a model of tune.models uses its own; other variants inherit their family's main model (afhe / afhe_acc)."""
-    for v in ((name,) if name in cfg.tune.models else (("afhe_acc",) if family == "acc" else ("proto",) if family == "proto" else ("afhe",))):
+    for v in ((name,) if name in cfg.tune.models else ({"acc": "afhe_acc", "proto": "proto", "concat": "concat_fusion"}.get(family, "afhe"),)):
         r = db.one("SELECT hp FROM best_hp WHERE variant=? AND data_id=?", (v, data.id))
         if r is not None:
             return json.loads(r["hp"])
@@ -294,7 +297,7 @@ def best_hp(db, cfg, name, family, data):
 
 def tune(cfg, cfg_of, db, log, data, names, spawn=None):
     dev, results, t0 = pick_device(cfg, log), {}, time.time()
-    plan = [(v, vc, sample_hps(vc, cfg.tune.trials)) for v, vc in ((v, cfg_of(v)) for v in names) if vc.family != "popularity"]
+    plan = [(v, vc, sample_hps(vc, cfg.tune.trials)) for v, vc in ((v, cfg_of(v)) for v in names) if vc.family not in NO_TUNE]
     total, done, ran = sum(len(t) for _, _, t in plan), 0, 0
     pb = bar(total=total, desc="tune", unit="trial") if spawn is None else None
     for v, vc, trials in plan:
@@ -325,15 +328,15 @@ def tune(cfg, cfg_of, db, log, data, names, spawn=None):
 def train(cfg, cfg_of, db, log, data, names, seeds, spawn=None):
     dev, n_new, t0 = pick_device(cfg, log), 0, time.time()
     plan = [(v, cfg_of(v)) for v in names]
-    total, done = sum(1 if vc.family == "popularity" else len(seeds) for _, vc in plan), 0
+    total, done = sum(1 if vc.family in NO_TRAIN else len(seeds) for _, vc in plan), 0
     pb = bar(total=total, desc="train", unit="run") if spawn is None else None
     for v, vc in plan:
-        hp = {} if vc.family == "popularity" else best_hp(db, cfg, v, vc.family, data)
+        hp = {} if vc.family in NO_TUNE else best_hp(db, cfg, v, vc.family, data)
         if hp is None:
             log.warn(f"{v}: no tuned hyper-parameters yet -> config defaults (run `python -m afhe tune` first)")
             hp = {}
         c = with_hp(vc, hp)
-        for s in ([0] if vc.family == "popularity" else seeds):
+        for s in ([0] if vc.family in NO_TRAIN else seeds):
             key = run_key(c, hp, s, "final", data.id)
             if db.one("SELECT id FROM runs WHERE key=? AND status='done'", (key,)) is None:
                 submit(cfg, db, log, data, dev, v, c, "final", s, 0, hp, key, spawn, f"{v} s{s}")
