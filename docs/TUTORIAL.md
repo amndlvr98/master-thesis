@@ -52,21 +52,28 @@ python -m afhe report  --profile cpu     # browser report
   adjust `data.user_sample_pct`, `data.max_users` or `protocol.segments` and rerun from stage 1 or 2 if not.
 
 ## 4. The models
-Backbone: SASRec. One network covers all learned models; they differ by branches, gate, fusion and training objective (config Part C).
-- **Baselines:** `popularity`, `gru4rec`, `sasrec`, `sasrec_text` (SASRec with ID + text input), `lightgcn`, `content_only` (text only, no IDs), `concat_fusion`.
-- **AFHE-Rec** (`afhe`, A0): semantic, sequential and collaborative branch scores combined by a content-aware gate, simulated cold start, auxiliary losses. Built for sparse and cold items.
-  Ablations `a1_count_gate` ... `a13_df128`; `a8_fixed_weights` and `a9_rule_gate` are also the fixed-weight and count-rule baselines.
-- **Accuracy model** (`afhe_acc`): the same three evidences, but only to raise overall accuracy: one gate weight vector per user, full-softmax loss, no cold-start or long-tail components,
-  tuned on warm validation NDCG@10. Ablations `acc_no_text`, `acc_no_graph`, `acc_equal_gate` show which evidence helps.
-Baselines and AFHE get the same tuning budget (`tune.trials` per model, validation only); ablations reuse AFHE's tuned values; options a variant pins are never overridden.
+Backbone: SASRec. One network class covers all learned models; they differ by branches, gate, fusion, item representation and training scheme (config Part C).
+- **Baselines:** `popularity`, `knn` (training-free semantic kNN), `prior` (content-predicted popularity), `gru4rec`/`gru4rec_text`, `sasrec`/`sasrec_text` (ID + text input), `lightgcn`,
+  `content_only`, `concat_fusion` (F0), `f2_additive`, `f4_concat_avail`. Their dot-product scoring is the default (`model.seq_score`). Stage 6 also evaluates selected baselines with a
+  prior / cold-offset / count-penalty term tuned on validation (`+P`, `+C`, `+B` views, `eval.adjust`), so a gain of AFHE is not credited to the prior.
+- **AFHE-Rec** (`afhe`, A0; thesis version 3): `train.scheme: staged`. Stage 1 trains the semantic (S), sequential (Q) and collaborative (C, leak-free LightGCN with self-loops) experts and
+  the popularity prior on the shrinkage item representation e = mu(text) + lambda * residual, each with its own full-softmax loss, once for the base split and once per item-blocked fold.
+  Stage 2 trains the availability-masked, calibrated, reliability-aware gate on out-of-fold scores (`fuse.*`). Stage 3 (in `eval`) picks the prior strength gamma* on validation.
+  Ablations: `g1`-`g8` (gate), `r1`/`r2` (representation), `e1`-`e5` (components, prior, graph), `x1` (GRU), fusion families `f6`, `f13` (stacking), `f14` (RRF).
+- **proto**: the gated prototype of the preliminary study (joint training, simulated cold start), kept as a baseline.
+- **Accuracy model** (`afhe_acc`): the same three evidences only to raise overall accuracy (user gate, full softmax, no cold-start or prior components, tuned on warm validation NDCG@10).
+  `ao*` / `acc_*` variants are the accuracy-track ablations.
+Baselines and AFHE get the same tuning budget (`tune.trials` per tuned model, validation only); ablations reuse AFHE's tuned values; options a variant pins are never overridden.
+`python -m afhe train` runs 1 + `fuse.folds` expert trainings per staged run: use `fuse.folds: 3` on slow hardware.
 
 ## 5. Reading the results
 `python -m afhe report` opens a page on localhost (refresh after new runs). Sections: Summary (forest plot of the endpoints, hypotheses), Pipeline (stage status and a checklist computed from the
-database), Data, Results (NDCG@10 per segment, other metrics, exposure), Evidence (all tests), Ablations, Gate, Training, Efficiency, Models, Logs, Configuration.
-- **P1** Sparse NDCG@10 and **P2** Cold NDCG@10: AFHE better than the best baseline (superiority). **P3** overall NDCG@10 not worse than the best baseline by more than the margin
-  `stats.delta_rel` (non-inferiority). Holm correction over P1-P3. **P4** Spearman correlation between log(1+n_i) and the semantic gate weight.
-- **ACC1-ACC3**: `afhe_acc` against the best baseline (overall NDCG@10, Recall@10) and against SASRec, Holm over the three.
-- The best baseline is chosen on **validation**, never on test. Inference is a paired bootstrap over test users on per-user metrics averaged over seeds.
+database), Data, Results (NDCG@10 per segment, other metrics, exposure), Evidence (all tests), Ablations, Operating point (gamma*, dominance, warm-up curve), Gate, Training, Efficiency, Models, Logs, Configuration.
+- **P1** Sparse Recall@50 and **P2** Cold Recall@20 in the cold-only pool: AFHE at gamma* better than the strongest baseline (superiority). **P4** routing regret of the learned gate lower than
+  that of the count-rule gate. Holm over P1, P2, P4. **P3** overall and warm-macro NDCG@10 not worse than the strongest baseline by more than `stats.delta_rel` (intersection-union, both at alpha).
+- **ACC1-ACC3**: `afhe_acc` against the strongest baseline (overall NDCG@10, Recall@10) and against SASRec, Holm over the three. Ablation deltas are exploratory (Benjamini-Hochberg).
+- The strongest baseline and gamma* are chosen on **validation**, never on test. Inference is a two-level bootstrap (seeds, then users; item clusters for segment endpoints), paired across models.
+- H1-H23: the computable ones are tested from the same arrays; the others are listed as "not computed" with the reason (other data sets, extended studies).
 - With one held-out item per user, Recall@K = HR@K and Precision@K = Recall@K / K.
 Other outputs: `python -m afhe report --export report.html` (one file), `--markdown tables.md` (tables for the thesis).
 

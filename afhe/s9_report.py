@@ -14,8 +14,8 @@ from .db import STAGE_ORDER, Db, db_path
 from .config import flat
 
 SEG = ("head", "mid", "tail", "few", "cold")
-BASELINES = ("popularity", "gru4rec", "sasrec", "sasrec_text", "lightgcn", "content_only", "concat_fusion")
-NAV = (("summary", "Summary"), ("pipeline", "Pipeline"), ("data", "Data"), ("results", "Results"), ("evidence", "Evidence"), ("ablations", "Ablations"),
+BASELINES = ("popularity", "knn", "prior", "gru4rec", "gru4rec_text", "sasrec", "sasrec_text", "lightgcn", "content_only", "concat_fusion", "f2_additive", "f4_concat_avail", "proto")
+NAV = (("summary", "Summary"), ("pipeline", "Pipeline"), ("data", "Data"), ("results", "Results"), ("evidence", "Evidence"), ("ablations", "Ablations"), ("operating", "Operating point"),
        ("gate", "Gate"), ("training", "Training"), ("efficiency", "Efficiency"), ("models", "Models"), ("logs", "Logs"), ("config", "Configuration"))
 CSS = """
 :root{--ground:#F4F6F8;--ink:#17212B;--slate:#5C6B7A;--line:#D5DCE3;--pos:#1F6FB5;--neg:#C4571A;--head:"Bahnschrift","DIN Alternate","Avenir Next","Segoe UI",system-ui,sans-serif;--body:"Segoe UI",system-ui,-apple-system,sans-serif}
@@ -74,7 +74,7 @@ def div_bg(f):
 
 
 def group_of(v):
-    return "Baselines" if v in BASELINES else "Accuracy model" if v.startswith(("afhe_acc", "acc_")) else "AFHE-Rec and ablations"
+    return "Baselines" if v in BASELINES else "Accuracy model" if v.startswith(("afhe_acc", "acc_", "ao")) else "AFHE-Rec and ablations"
 
 
 GROUP_COLOR = {"Baselines": "#9AA7B4", "AFHE-Rec and ablations": "#1F6FB5", "Accuracy model": "#0E4C8A"}
@@ -284,7 +284,7 @@ class Report:
         tests = self.q("SELECT * FROM tests WHERE data_id=? ORDER BY id", (self.data_id,))
         hyps = self.q("SELECT * FROM hypotheses WHERE data_id=? ORDER BY id", (self.data_id,))
         s = self.db.stage_info("stats")
-        delta = s.get("delta_rel", 0.01)
+        delta = s.get("delta_rel", 0.03)
         out = ["<h1>AFHE-Rec results</h1>"]
         n_runs = self.db.scalar("SELECT COUNT(*) FROM runs WHERE kind='final' AND status='done' AND data_id=?", (self.data_id,)) or 0
         out.append(f'<p class="sub">Profile {esc(self.cfg.get("profile", "?"))}, data {esc(str(self.data_id))}, {n_runs} final runs. Full ranking over all items, history excluded, no sampled evaluation.</p>')
@@ -292,7 +292,7 @@ class Report:
             return "".join(out) + "<p>No statistics yet. Run <code>python -m afhe eval</code>, <code>analyze</code> and <code>stats</code>.</p>"
         rows = []
         for t in tests:
-            if t["endpoint"] in ("P1", "P2", "P3", "ACC1", "ACC2", "ACC3"):
+            if t["endpoint"] in ("P1", "P2", "P3", "P4", "ACC1", "ACC2", "ACC3"):
                 d = json.loads(t["detail"] or "{}")
                 if t["endpoint"] == "P3":
                     est, lo, hi = t["estimate"], t["ci_lo"], t["ci_hi"]
@@ -301,8 +301,8 @@ class Report:
                     est, lo, hi = d["relative_gain"], t["ci_lo"] / base, t["ci_hi"] / base
                 else:
                     continue
-                what = {"P1": "Sparse NDCG@10", "P2": "Cold NDCG@10", "P3": "Overall NDCG@10, non-inferiority", "ACC1": "Overall NDCG@10", "ACC2": "Overall NDCG@10", "ACC3": "Overall Recall@10"}[t["endpoint"]]
-                rows.append((f'{t["endpoint"]}  {what}', f'{t["model"]} vs {t["baseline"]}', est, lo, hi, t["verdict"], f'p Holm {f4(t["p_holm"])}', t["endpoint"] == "P3"))
+                what = f'{t["metric"]} / {t["segment"]}' + (", non-inferiority" if t["endpoint"] == "P3" else "")
+                rows.append((f'{t["endpoint"]}  {what}', f'{t["model"]} vs {t["baseline"]}', est, lo, hi, t["verdict"], f'p Holm {f4(t["p_holm"])}' if t["p_holm"] is not None else f'p {f4(t["p"])}', t["endpoint"] == "P3"))
         rows.sort(key=lambda r: r[0])
         if rows:
             out.append("<h3>Primary and accuracy endpoints, relative to the best baseline</h3>")
@@ -340,9 +340,9 @@ class Report:
         k = self.q("SELECT variant, COUNT(*) n FROM runs WHERE kind='final' AND data_id=? AND variant!='popularity' GROUP BY variant", (self.data_id,))
         c.append(("Same number of seeds for every model", "met" if k and len({x["n"] for x in k}) == 1 else "not met", f'{k[0]["n"]} seeds' if k else ""))
         si = db.stage_info("stats")
-        c.append(("Best baseline chosen on validation", "met" if si.get("best_baseline") else "not met", str(si.get("best_baseline", ""))))
+        c.append(("Strongest baselines and operating point chosen on validation", "met" if si.get("strongest") else "not met", str(si.get("strongest", ""))))
         cv = si.get("seed_cv_pct", {})
-        c.append(("Non-inferiority margin larger than seed noise", "met" if si and (not cv or max(cv.values()) <= 100 * si.get("delta_rel", .01)) else "not met",
+        c.append(("Non-inferiority margin larger than twice the seed noise", "met" if si and (not cv or 2 * max(cv.values()) <= 100 * si.get("delta_rel", .03)) else "not met",
                   f'margin {si.get("delta_rel", "")}, largest seed variation {max(cv.values()) if cv else "n/a"}%'))
         h = self.q("SELECT COUNT(*) n FROM tests WHERE p_holm IS NOT NULL AND data_id=?", (self.data_id,))[0]["n"]
         c.append(("Holm correction applied to the primary endpoints", "met" if h >= 3 else "not met", f"{h} adjusted p-values"))
@@ -415,7 +415,7 @@ class Report:
         other = [f"{n}@{k}" for k in ks for n in ("recall", "precision")] + [f"ndcg@{k}" for k in ks[1:]] + ["mrr"]
         out.append("<h3>Other accuracy metrics, all targets</h3>")
         out.append(self.table("Other accuracy metrics", ["Model", *other], grouped(lambda v: [v, *[cell(v, "all", m) for m in other]])))
-        k0 = ks[0] if ks else 10
+        k0 = 10 if 10 in ks else (ks[0] if ks else 10)
         out.append(f"<h3>Exposure of the top-{k0} lists</h3><p class=sub>ARP: average training popularity of recommended items. Coverage: share of items ever recommended. Gini: inequality of exposure. Shares: part of all top-{k0} slots per item segment.</p>")
         out.append(self.table("Exposure", ["Model", "ARP", "Coverage", "Gini", *[f"share {s}" for s in SEG]],
                               grouped(lambda v: [v, *[cell(v, "all", m, "s") for m in (f"arp@{k0}", f"coverage@{k0}", f"gini@{k0}")], *[cell(v, s, f"share@{k0}", "s") for s in SEG]])))
@@ -427,7 +427,7 @@ class Report:
         if not tests:
             return "".join(out) + "<p>Run <code>python -m afhe stats</code>.</p>"
         s = self.db.stage_info("stats")
-        out.append(f'<p>Paired bootstrap over test users ({s.get("bootstrap", "")} resamples), per-user metrics averaged over seeds. Best baseline by validation: <b>{esc(str(s.get("best_baseline")))}</b>. Margin δ = {s.get("delta_rel")}.</p>')
+        out.append(f'<p>Two-level paired bootstrap, seeds then users (item clusters for segment endpoints), {s.get("bootstrap", "")} resamples. Strongest baselines by validation: <b>{esc(str(s.get("strongest")))}</b>. Margin δ = {s.get("delta_rel")}. P1, P2, P4: Holm; P3: both components at α (intersection-union).</p>')
         rel = lambda t: t["estimate"] if t["endpoint"] == "P3" else json.loads(t["detail"] or "{}").get("relative_gain")
         sc = max([abs(rel(t) or 0) for t in tests] + [1e-9])
         rows = [[t["endpoint"], t["model"], t["baseline"] or "", f'{t["metric"]} / {t["segment"]}', f'{t["n"]:,}', f4(t["estimate"]),
@@ -451,7 +451,7 @@ class Report:
         by = {}
         for t in rows:
             by.setdefault((t["endpoint"][2:], t["baseline"]), {})[t["segment"]] = t
-        out.append("<p class=sub>Difference in NDCG@10 of each variant against its reference (afhe for the thesis model, afhe_acc for the accuracy model), with 95% intervals. "
+        out.append("<p class=sub>Difference in overall NDCG@10 and in Sparse Recall@50 of each variant against its reference (afhe for the thesis model, afhe_acc for the accuracy model), with 95% intervals. "
                    "Orange: the variant is worse, so the part that was removed or changed helps. Blue: the variant is better.</p>")
         out.append(legend([("variant better than reference", BLUE), ("variant worse than reference", ORANGE), ("no clear difference", SLATE)]))
         out.append(self.ablation_forest(by))
@@ -463,7 +463,30 @@ class Report:
                 t = seg.get(s)
                 row += [{"t": f'{t["estimate"]:+.4f}', "div": t["estimate"] / sc[s], "sub": f'[{t["ci_lo"]:+.4f}, {t["ci_hi"]:+.4f}]'} if t else "", verdict(t["verdict"]) if t else ""]
             tr.append(row)
-        out.append("<details open><summary>Numbers</summary>" + self.table("Ablations", ["Variant", "Reference", "All targets", "Verdict", "Sparse targets", "Verdict"], tr, cls="abl") + "</details>")
+        out.append("<details open><summary>Numbers</summary>" + self.table("Ablations", ["Variant", "Reference", "All targets (NDCG@10)", "Verdict", "Sparse targets (Recall@50)", "Verdict"], tr, cls="abl") + "</details>")
+        return "".join(out)
+
+    def operating(self):
+        out = ["<h2 id=operating>Operating point and dominance</h2>"]
+        rows = self.q("SELECT r.variant, o.view, AVG(o.gamma) g, SUM(o.feasible) f, COUNT(*) n, MAX(o.ref) ref FROM operating o JOIN runs r ON r.id = o.run_id "
+                      "WHERE r.data_id=? GROUP BY r.variant, o.view ORDER BY r.variant, o.view", (self.data_id,))
+        if not rows:
+            return "".join(out) + "<p>No operating points yet. Run <code>python -m afhe eval</code>.</p>"
+        out.append("<p class=sub>Strength of the additive item term (gamma for the prior of the proposed model, w for the +P / +C / +B views of baselines), chosen on validation: the largest "
+                   "Sparse Recall@50 whose overall and warm-macro NDCG@10 stay within the margin of the reference R (thesis 7.10). Infeasible = no strength met the margin; the model is then reported at 0.</p>")
+        out.append(self.table("Operating points", ["Model", "View", "Strength (mean over seeds)", "Feasible runs", "Reference R"],
+                              [[x["variant"], {"": "model itself", "p": "+P", "c": "+C", "b": "+B"}.get(x["view"], x["view"]), f'{x["g"]:.2f}', f'{x["f"]} of {x["n"]}', x["ref"]] for x in rows]))
+        dom = self.q("SELECT * FROM dominance WHERE data_id=? AND dominates=1 ORDER BY model, other", (self.data_id,))
+        out.append("<h3>Pareto dominance on (overall NDCG@10, Sparse Recall@50)</h3>")
+        out.append(self.table("Dominance", ["Model", "dominates", "Difference NDCG@10", "Difference Sparse Recall@50"], [[d["model"], d["other"], f4(d["d_all"]), f4(d["d_sparse"])] for d in dom])
+                   if dom else "<p>No model dominates another one.</p>")
+        st = self.q("SELECT model, key, value FROM strata WHERE data_id=? AND kind='count' AND metric='ndcg@10' ORDER BY model, key", (self.data_id,))
+        if st:
+            lab, by = ("0", "1", "2", "3", "4", "5", "6-10", "11-20", "21-50", ">50"), {}
+            for x in st:
+                by.setdefault(x["model"], {})[x["key"]] = x["value"]
+            out.append("<h3>Warm-up curve: NDCG@10 by training count of the target item</h3>")
+            out.append(self.table("Warm-up", ["Model", *lab], [[m, *[f4(v.get(k)) for k in range(len(lab))]] for m, v in by.items()]))
         return "".join(out)
 
     def gate(self):
@@ -553,7 +576,7 @@ class Report:
 
     # ------------------------------------------------------------------ page
     def page(self):
-        parts = [self.summary(), self.pipeline(), self.data_section(), self.results(), self.evidence(), self.ablations(), self.gate(), self.training(), self.efficiency(), self.models(), self.logs(), self.config()]
+        parts = [self.summary(), self.pipeline(), self.data_section(), self.results(), self.evidence(), self.ablations(), self.operating(), self.gate(), self.training(), self.efficiency(), self.models(), self.logs(), self.config()]
         parts[0] = '<section id="summary">' + parts[0] + "</section>"
         stages = "".join(f'<div><span>{s}</span><span>{(self.db.stage_get(s) or {"status": "-"})["status"]}</span></div>' for s in STAGE_ORDER)
         nav = "".join(f'<a href="#{a}">{b}</a>' for a, b in NAV)
