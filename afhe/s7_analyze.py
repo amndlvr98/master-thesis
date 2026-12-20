@@ -11,7 +11,7 @@ from .data import load_data
 from .db import to_blob
 from .metrics import pad_batch, rank_instances
 from .progress import bar, fmt_time
-from .s2_protocol import SEGMENTS
+from .constants import BRANCHES, SEGMENTS
 from .s5_train import restore
 
 
@@ -74,7 +74,7 @@ def gate_rows(res, seg, counts, q, bins):
 
 
 def _cols(vec, branches):
-    return [float(vec[branches.index(b)]) if b in branches else None for b in "LMG"]
+    return [float(vec[branches.index(b)]) if b in branches else None for b in BRANCHES]
 
 
 def analyze_gate(db, cfg, data, log, dev, force):

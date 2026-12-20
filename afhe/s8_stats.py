@@ -13,6 +13,7 @@ import json
 import time
 import numpy as np
 from .config import fingerprint
+from .constants import BRANCHES
 from .data import load_data
 from .db import from_blob
 from .metrics import macro_weights, per_user, segment_masks
@@ -198,7 +199,7 @@ def run(cfg, db, log, force=False):
         rule = S.rule_gate
         if have("afhe", rule):
             def regret(name):  # oracle router = the best single expert per target (the collaborative expert is unavailable for cold targets)
-                ex = [ranks(name, f"@{k}") for k in "LMG"]
+                ex = [ranks(name, f"@{k}") for k in BRANCHES]
                 if any(e is None for e in ex):
                     return None
                 r = np.stack([e[1] for e in ex], -1)                                   # [S, n, 3]

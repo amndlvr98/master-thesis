@@ -2,6 +2,7 @@
 Part A of the file = stage settings, Part B = profiles, Part C = variants (baselines and ablations A0-A13)."""
 import copy, hashlib, json, os
 import yaml
+from .constants import COLLABORATIVE, SEMANTIC, SEQUENTIAL
 
 CONFIG_PATH = "configs/config.yaml"
 TEXT_FIELDS = ("title", "brand", "categories", "description")  # thesis 6.5: no review- or behaviour-derived fields
@@ -116,7 +117,7 @@ def validate(cfg):
     assert m.d_t >= 1 and 0 < m.message_frac < 1 and m.kappa0 > 0, "model.d_t >= 1, 0 < message_frac < 1, kappa0 > 0"
     assert t.loss in ("sampled", "full"), f"train.loss={t.loss!r}"
     assert m.fusion in ("score", "representation"), f"model.fusion={m.fusion!r}"
-    assert m.branches and set(m.branches) <= {"L", "M", "G"}, f"model.branches={m.branches!r} must be a subset of L, M, G"
+    assert m.branches and set(m.branches) <= {SEMANTIC, SEQUENTIAL, COLLABORATIVE}, f"model.branches={m.branches!r} must be a subset of L, M, G"
     assert 0 <= m.weight_floor < 1 / len(m.branches), "model.weight_floor must be in [0, 1/#branches)"
     assert m.d_f % m.sasrec.heads == 0, "model.d_f must be divisible by model.sasrec.heads"
     assert t.epochs >= 1 and t.batch_size >= 1 and 0 <= t.neg_uniform_mix <= 1, "train.epochs / batch_size / neg_uniform_mix invalid"

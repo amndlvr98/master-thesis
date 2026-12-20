@@ -11,6 +11,7 @@ The whole strength grid is stored in `frontier` (validation and test) for the fr
 import json, time
 import numpy as np
 from .compute import pick_device
+from .constants import COLD, SPARSE_IDS
 from .config import fingerprint
 from .data import load_data
 from .db import from_blob, to_blob
@@ -66,7 +67,7 @@ class Ev:
         for w, r in ranks_by_w.items():
             u = per_user(r, "ndcg@10")
             out += [(w, "all", "ndcg@10", float(u.mean())), (w, "warm_macro", "ndcg@10", float((u * wm).mean()))]
-            for name, m in (("sparse", np.isin(seg, (2, 3, 4))), ("cold", seg == 4)):
+            for name, m in (("sparse", np.isin(seg, SPARSE_IDS)), ("cold", seg == COLD)):
                 if m.any():
                     out.append((w, name, "recall@50", float((r[m] < 50).mean())))
         return out
@@ -86,7 +87,7 @@ class Ev:
                 rel.append(a[i].mean(1) / b[i].mean(1) - 1)
             return float(np.percentile(np.concatenate(rel), 100 * alpha))
 
-        sparse, best = np.isin(seg, (2, 3, 4)), None
+        sparse, best = np.isin(seg, SPARSE_IDS), None
         for w in ws:
             u = per_user(R[w], "ndcg@10")
             ok = min(lower(u, ref), lower(u * wm, ref * wm)) >= -delta

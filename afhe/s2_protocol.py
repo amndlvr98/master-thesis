@@ -7,10 +7,10 @@ import time
 from dataclasses import dataclass
 import numpy as np
 from .config import fingerprint
+from .constants import COLD, SEGMENTS, SPARSE_IDS
 
 STAGE = "protocol"
-SEGMENTS = ("head", "mid", "tail", "few", "cold")  # ids 0..4 (cold = no training interactions)
-SPARSE = ("tail", "few", "cold")                    # the "Sparse" aggregate of thesis 6.3
+SPARSE = tuple(SEGMENTS[i] for i in SPARSE_IDS)     # the "Sparse" aggregate of thesis 6.3
 ROLES = ("warm", "test_cold", "val_cold")           # ids 0..2
 
 
@@ -116,8 +116,8 @@ def run(cfg, db, log, force=False):
     info = {"train_users": len(p.train), "val_instances": len(p.val), "test_instances": len(p.test), "segments": seg,
             "sparse_test_targets": sparse, "sparse_test_pct": round(100 * sparse / len(p.test), 1),
             "test_cold_items": int((p.role == 1).sum()), "val_cold_items": int((p.role == 2).sum()),
-            "natural_cold_items": int(((p.role[1:] == 0) & (items == 4)).sum()), "thresholds": dict(P.segments),
-            "val_cold_targets": int((vseg == 4).sum()), "val_warm_targets": int((vseg != 4).sum())}
+            "natural_cold_items": int(((p.role[1:] == 0) & (items == COLD)).sum()), "thresholds": dict(P.segments),
+            "val_cold_targets": int((vseg == COLD).sum()), "val_warm_targets": int((vseg != COLD).sum())}
     db.stage_finish(STAGE, h, time.time() - t0, info)
     log.info(f"train users={len(p.train):,} val={len(p.val):,} test={len(p.test):,} | cold items: test {info['test_cold_items']}, val {info['val_cold_items']}, "
              f"natural {info['natural_cold_items']}")

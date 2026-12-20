@@ -9,6 +9,7 @@ import dataclasses, time
 import numpy as np
 import torch
 import torch.nn.functional as F
+from .constants import COLLABORATIVE
 from .metrics import pad_batch
 from .progress import bar
 from .s4_models import BIN_EDGES, Fused, Fuser, bin_of
@@ -69,7 +70,7 @@ def fill_rho(fuser, srcs, data, dev, B, rng):
         for j, k in enumerate(fuser.K):
             sk = parts["S"][j].masked_fill(seen, float("-inf"))
             rank = (sk > sk.gather(1, (tgt - 1)[:, None])).sum(1).float()
-            ok = (parts["cnt"][tgt] > 0).float() if k == "G" else torch.ones_like(rank)   # the collaborative expert has no evidence for a cold target
+            ok = (parts["cnt"][tgt] > 0).float() if k == COLLABORATIVE else torch.ones_like(rank)   # the collaborative expert has no evidence for a cold target
             s[:, j].index_add_(0, bn, ok / (rank + 1))
             c[:, j].index_add_(0, bn, ok)
     glob = s.sum(0) / c.sum(0).clamp(min=1)

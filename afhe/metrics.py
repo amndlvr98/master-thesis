@@ -3,7 +3,7 @@ The rank of a target is counted among ALL items except those in the user's histo
 import numpy as np
 import torch
 from .progress import bar
-from .s2_protocol import SEGMENTS
+from .constants import COLD, SEGMENTS, SPARSE_IDS, WARM_IDS, WARM_SEGMENTS
 
 
 def pad_batch(chunk, L, dev):
@@ -85,7 +85,7 @@ def segment_masks(seg_ids):
     """Target subsets of thesis 6.3: all, warm (has training interactions), the five segments, and the Sparse aggregate (tail + few + cold)."""
     m = {"all": np.ones(len(seg_ids), bool), "warm": seg_ids != 4}
     m.update({s: seg_ids == k for k, s in enumerate(SEGMENTS)})
-    m["sparse"] = np.isin(seg_ids, (2, 3, 4))
+    m["sparse"] = np.isin(seg_ids, SPARSE_IDS)
     return m
 
 
@@ -103,9 +103,6 @@ def metric_names(ks):
     return [f"{m}@{k}" for k in ks for m in ("ndcg", "recall", "precision")] + ["mrr"]
 
 
-WARM = ("head", "mid", "tail", "few")
-
-
 def metric_rows(ranks, seg_ids, ks, n_pool=None):
     """-> [(segment, metric, value, n)] for every target subset, plus the mean percentile rank (MPR = rank / pool size; lower is better) when n_pool is given
     and `warm_macro`: the equal-weight mean over Head, Mid, Tail and Few-shot, so the Head cannot dominate (thesis 7.14)."""
@@ -115,7 +112,7 @@ def metric_rows(ranks, seg_ids, ks, n_pool=None):
         rows += [(seg, "mpr", float((ranks[m] / n_pool).mean()), int(m.sum())) for seg, m in segment_masks(seg_ids).items() if m.any()]
     by = {(s, m): (v, n) for s, m, v, n in rows}
     for name in dict.fromkeys(m for _, m, _, _ in rows):
-        part = [by[(s, name)] for s in WARM if (s, name) in by]
+        part = [by[(s, name)] for s in WARM_SEGMENTS if (s, name) in by]
         if part:
             rows.append(("warm_macro", name, float(np.mean([v for v, _ in part])), int(sum(n for _, n in part))))
     return rows
@@ -124,7 +121,7 @@ def metric_rows(ranks, seg_ids, ks, n_pool=None):
 def macro_weights(seg_ids):
     """Per-user weights w with mean(w x) = warm-macro mean of x (equal weight for Head, Mid, Tail and Few-shot; Cold users 0): the macro endpoint stays a
     paired per-user quantity, so it can be bootstrapped like any other (thesis 5.4, P3)."""
-    w, present = np.zeros(len(seg_ids)), [k for k in range(4) if (seg_ids == k).any()]
+    w, present = np.zeros(len(seg_ids)), [k for k in WARM_IDS if (seg_ids == k).any()]
     for k in present:
         m = seg_ids == k
         w[m] = len(seg_ids) / (len(present) * m.sum())
@@ -134,7 +131,7 @@ def macro_weights(seg_ids):
 def pool_rows(r_cold, r_warm, seg_ids, ks, n_cold, n_warm):
     """Cold targets ranked among the cold items only (6.5): metrics + MPR -> `cold_rows`; cold-to-warm ranking probability (CWP, 7.14: the share of warm
     candidates a cold target outranks, 0.5 = chance) -> `cwp_rows`."""
-    m = seg_ids == 4
+    m = seg_ids == COLD
     if not m.any():
         return [], []
     n = int(m.sum())
@@ -147,7 +144,7 @@ def hit_rows(tops, targets, segment, ks):
     rows = []
     for k in ks:
         t = tops[:, :k]
-        sparse = np.isin(segment[t], (2, 3, 4))
+        sparse = np.isin(segment[t], SPARSE_IDS)
         hits = float(((t == targets[:, None]) & sparse).sum())
         rows += [("all", f"sparse_precision@{k}", hits / max(int(sparse.sum()), 1), len(t)), ("all", f"sparse_hits_per10k@{k}", 1e4 * hits / len(t), len(t))]
     return rows

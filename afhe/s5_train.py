@@ -11,7 +11,7 @@ import torch.nn.functional as F
 from . import config as C
 from .compute import pick_device
 from .config import fingerprint
-from .db import STAGE_ORDER
+from .constants import COLD, COLLABORATIVE, WARM_IDS
 from .metrics import rank_instances, summarize
 from .progress import bar, fmt_time
 from .s4_models import build_model
@@ -79,7 +79,7 @@ class Negatives:
     def __init__(self, p, mix, seed):
         warm = p.counts > 0
         self.uni, self.mix, self.rng = np.where(warm)[0], mix, np.random.default_rng(seed)
-        self.pools = [x for x in (np.where((p.segment == k) & warm)[0] for k in range(4)) if len(x)]
+        self.pools = [x for x in (np.where((p.segment == k) & warm)[0] for k in WARM_IDS) if len(x)]
 
     def sample(self, pos, n):
         B, r = len(pos), self.rng
@@ -116,7 +116,7 @@ def _expert_loss(model, parts, cfg, target, mask, sup):
     ce = lambda x, y: F.cross_entropy(x.masked_fill(mask, float("-inf")), y)
     loss = 0.0
     for k, s in zip(model.K, parts["S"]):
-        loss = loss + ((ce(s[sup], target[sup]) if sup.any() else 0.0) if k == "G" and sup is not None else ce(s, target))
+        loss = loss + ((ce(s[sup], target[sup]) if sup.any() else 0.0) if k == COLLABORATIVE and sup is not None else ce(s, target))
     if parts["b"] is not None:
         loss = loss + ce(parts["b"][1:].expand_as(parts["S"][0]), target)
     loss = loss + t.rho * model.delta_penalty()
@@ -126,7 +126,7 @@ def _expert_loss(model, parts, cfg, target, mask, sup):
 def _val(model, data, cfg, dev):
     """Warm / cold validation NDCG@10 by full ranking (cold = target without training interactions)."""
     v = data.p.val
-    r, cold = rank_instances(model, v, data, dev, cfg.eval.batch_users), data.p.segment[[t for _, _, t in v]] == 4
+    r, cold = rank_instances(model, v, data, dev, cfg.eval.batch_users), data.p.segment[[t for _, _, t in v]] == COLD
     f = lambda x: summarize(x, [10])["ndcg@10"] if len(x) else 0.0
     return {"warm": f(r[~cold]), "cold": f(r[cold])}
 

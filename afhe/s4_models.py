@@ -14,6 +14,7 @@ import numpy as np
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+from .constants import COLLABORATIVE, SEMANTIC, SEQUENTIAL
 
 if hasattr(torch.backends, "mha"):
     torch.backends.mha.set_fastpath_enabled(False)  # 3-D attention masks are not supported by the fused fast path
@@ -142,11 +143,11 @@ def resolve(cfg):
     """(branches, gate, fusion) actually used: baselines are special cases of the same network (thesis 7.11)."""
     m, f = cfg.model, cfg.family
     if f == "seq":
-        return (["L"] if m.seq_input == "text" else ["M"]), "equal", "score"
+        return ([SEMANTIC] if m.seq_input == "text" else [SEQUENTIAL]), "equal", "score"
     if f == "lightgcn":
-        return ["G"], "equal", "score"
+        return [COLLABORATIVE], "equal", "score"
     if f == "concat":
-        return ["L", "M", "G"], "equal", "concat"
+        return [SEMANTIC, SEQUENTIAL, COLLABORATIVE], "equal", "concat"
     return list(m.branches), m.gate, m.fusion  # afhe and acc
 
 
@@ -169,18 +170,18 @@ class Net(nn.Module):
         self.needs_seq = self.concat or any(k in K for k in "LM")
         self.use_id_seq = self.needs_seq and seq_in in ("id_text", "id")
         self.use_text_seq = self.needs_seq and seq_in in ("id_text", "text")
-        self.P = nn.Linear(Dt, d) if ("L" in K or self.use_text_seq or self.concat) else None
+        self.P = nn.Linear(Dt, d) if (SEMANTIC in K or self.use_text_seq or self.concat) else None
         if self.P is not None:
             pca_init(self.P, torch.from_numpy(np.asarray(data.T[p.counts > 0], dtype=np.float32)))  # fitted on TRAINING items only
-        self.id = nn.Embedding(n + 1, d, padding_idx=0) if ("M" in K or self.use_id_seq or self.concat) else None
+        self.id = nn.Embedding(n + 1, d, padding_idx=0) if (SEQUENTIAL in K or self.use_id_seq or self.concat) else None
         if self.id is not None:
             nn.init.normal_(self.id.weight, std=0.1)
             with torch.no_grad():
                 self.id.weight[0].zero_()
         self.enc = ENCODERS[m.encoder](d, m[m.encoder], m.dropout, data.L) if self.needs_seq else None
-        self.WL = nn.Linear(d, d, bias=False) if ("L" in K or self.concat) else None
+        self.WL = nn.Linear(d, d, bias=False) if (SEMANTIC in K or self.concat) else None
         edges = np.concatenate([np.stack([np.full(len(tr), u), tr], 1) for u, tr in p.train]).astype(np.int64)
-        self.graph = Graph(p.n_users, n, d, m.gcn_layers, edges) if ("G" in K or self.concat) else None
+        self.graph = Graph(p.n_users, n, d, m.gcn_layers, edges) if (COLLABORATIVE in K or self.concat) else None
         self.logtau = nn.Parameter(torch.full((len(K),), math.log(10.0)))      # learnable temperature per branch
         self.glog = nn.Parameter(torch.zeros(len(K)))                          # gate 'fixed': global weights
         self.rule = nn.Parameter(torch.tensor([1.0, 0.5]))                     # gate 'rule': g_L = sigmoid(a - b log(1+n_i))
@@ -200,7 +201,7 @@ class Net(nn.Module):
     def _init_v3(self, cfg, data):
         m, p, d, Dt, n, K = cfg.model, data.p, cfg.model.d_f, data.T.shape[1], data.p.n_items, self.K
         assert m.d_t <= Dt, f"model.d_t={m.d_t} must not exceed the text-embedding dimension {Dt}"
-        self.repr, self.leakfree = m.item_repr, "G" in K and m.graph == "leakfree"
+        self.repr, self.leakfree = m.item_repr, COLLABORATIVE in K and m.graph == "leakfree"
         self.P = nn.Linear(Dt, m.d_t)                                   # whitened PCA projection t_i (7.3), fitted on TRAINING items only
         pca_init(self.P, torch.from_numpy(np.asarray(data.T[p.counts > 0], dtype=np.float32)), m.whiten)
         self.mu = nn.Sequential(nn.Linear(m.d_t, d), nn.ReLU(), nn.Linear(d, d))   # content prediction mu_i of the behavioural embedding
@@ -209,16 +210,16 @@ class Net(nn.Module):
         with torch.no_grad():
             self.id.weight[0].zero_()
         self.kap = nn.Parameter(torch.tensor([math.log(math.expm1(m.kappa0)), 0.0]))   # kappa_i = softplus(a + b q_i)
-        self.sem = nn.Sequential(nn.Linear(m.d_t, d), nn.ReLU(), nn.Linear(d, m.d_t)) if "L" in K else None   # light encoder of the history text
-        self.enc = ENCODERS[m.encoder](d, m[m.encoder], m.dropout, data.L) if "M" in K else None
+        self.sem = nn.Sequential(nn.Linear(m.d_t, d), nn.ReLU(), nn.Linear(d, m.d_t)) if SEMANTIC in K else None   # light encoder of the history text
+        self.enc = ENCODERS[m.encoder](d, m[m.encoder], m.dropout, data.L) if SEQUENTIAL in K else None
         edges = np.concatenate([np.stack([np.full(len(tr), u), tr], 1) for u, tr in p.train]).astype(np.int64)
-        self.graph = Graph(p.n_users, n, d, m.gcn_layers, edges, v3=True) if "G" in K else None
+        self.graph = Graph(p.n_users, n, d, m.gcn_layers, edges, v3=True) if COLLABORATIVE in K else None
         self.logtau = nn.Parameter(torch.full((len(K),), math.log(10.0)))
         self.prior = Prior(m.d_t, float(np.log1p(p.counts.max()))) if m.prior else None
 
     def _gate(self, users, hist, hu, S, a, cand, B):
         K, C = len(self.K), S[0].shape[1]
-        mode = "equal" if (self.gate_mode == "rule" and "L" not in self.K) else self.gate_mode
+        mode = "equal" if (self.gate_mode == "rule" and SEMANTIC not in self.K) else self.gate_mode
         if mode == "equal":
             g = S[0].new_full(tuple(S[0].shape) + (K,), 1.0 / K)
         elif mode == "fixed":
@@ -229,7 +230,7 @@ class Net(nn.Module):
         elif mode == "rule":
             n_i = _item(self.counts * a, cand, B)
             gl = torch.sigmoid(self.rule[0] - self.rule[1] * torch.log1p(n_i))
-            g = torch.stack([gl if k == "L" else (1 - gl) / (K - 1) for k in self.K], -1)
+            g = torch.stack([gl if k == SEMANTIC else (1 - gl) / (K - 1) for k in self.K], -1)
         else:
             n_i = _item(self.counts * a, cand, B)              # effective training count (0 when the item is masked)
             c = torch.stack([torch.log1p(n_i), torch.log1p(self.ucount[users])[:, None].expand(B, C),
@@ -266,11 +267,11 @@ class Net(nn.Module):
         e, lam, mu = self._repr(th, n, step)
         pad, S, hu = hist == 0, [], None
         for j, k in enumerate(K):
-            if k == "L":
+            if k == SEMANTIC:
                 m = (~pad).float().unsqueeze(-1)
                 ps = F.normalize(self.sem((th[hist] * m).sum(1) / m.sum(1).clamp(min=1)), dim=-1)
                 S.append(self.logtau[j].exp() * _dot(ps, F.normalize(th, dim=-1), cand))
-            elif k == "M":
+            elif k == SEQUENTIAL:
                 hu = self.enc(e[hist] * (~pad).unsqueeze(-1), pad)
                 S.append(self._seq(hu, e, cand, j))
             else:
@@ -327,9 +328,9 @@ class Net(nn.Module):
             return s, None
         br = []
         for k in self.K:
-            if k == "L":
+            if k == SEMANTIC:
                 br.append((F.normalize(self.WL(hu), dim=-1), F.normalize(tt, dim=-1), None))
-            elif k == "M":
+            elif k == SEQUENTIAL:
                 br.append((F.normalize(hu, dim=-1), F.normalize(self.id.weight, dim=-1), a) if self.cosine else (hu / math.sqrt(self.d), self.id.weight, a))
             else:
                 br.append((F.normalize(gu[users], dim=-1), F.normalize(gi, dim=-1), a))
@@ -465,7 +466,7 @@ class Fuser(nn.Module):
         nu, Lu = [torch.log1p(v.float())[:, None].expand_as(n) for v in (parts["ucnt"], (hist > 0).sum(1))]
         r = torch.cat([torch.stack([torch.log1p(n), nu, Lu, 1 - avail, it(self.q), lam, self._maxcos(hist, cand)], -1), self.rho[bin_of(n)] * float(self.rel)], -1)
         St = torch.stack(S, -1)
-        A = torch.stack([avail if k == "G" else ones() for k in self.K], -1) if self.mode != "user" else torch.ones_like(St)
+        A = torch.stack([avail if k == COLLABORATIVE else ones() for k in self.K], -1) if self.mode != "user" else torch.ones_like(St)
         Ab = A > 0 if self.renorm else torch.ones_like(A, dtype=torch.bool)
         o = self.cal(r) if self.calib else None
         Sc = F.softplus(o[..., :K]) * St + o[..., K:] if self.calib else St
@@ -487,8 +488,8 @@ class Fuser(nn.Module):
                 logit = self.glog.expand_as(St)
             else:
                 logit = torch.zeros_like(St)
-            if self.mode == "rule" and "L" in self.K:
-                one = F.one_hot(torch.tensor(self.K.index("L"), device=n.device), K).to(n)
+            if self.mode == "rule" and SEMANTIC in self.K:
+                one = F.one_hot(torch.tensor(self.K.index(SEMANTIC), device=n.device), K).to(n)
                 gs = torch.sigmoid(self.rule[0] - self.rule[1] * torch.log1p(n))[..., None]
                 oth = Ab.float() * (1 - one)
                 g = one * gs + (1 - one) * oth / oth.sum(-1, keepdim=True).clamp(min=1) * (1 - gs)
