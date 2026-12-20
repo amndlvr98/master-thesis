@@ -80,12 +80,25 @@ model:
   branches: [L, M, G]     # evidence branches used: any non-empty subset of L (semantic), M (sequential), G (collaborative)
   gate: content           # content (counts + scores + content summaries) | count (counts only) | user (one weight vector per user: ensemble, family acc)
                           # | rule (g_L = sigmoid(a - b log(1+n_i))) | fixed (learned global weights) | equal
+                          # | stack (second-stage MLP on the expert scores, F13) | rrf (reciprocal rank fusion, F14)   [stack, rrf: staged scheme only]
   fusion: score           # score (sum of gated branch scores) | representation (gate over branch vectors, one scorer)
   text_quality: true      # include q_i = log(1 + #tokens of item text) in the availability features
   weight_floor: 0.0       # minimum gate weight per branch (gate weights sum to 1)
   psi_dim: 16             # size of the content summaries psi_i, psi_u fed to the gate
   gate_hidden: 64
-  gcn_layers: 3           # LightGCN propagation layers
+  gcn_layers: 2           # LightGCN propagation layers (thesis 7.5: 2)
+  # ---- thesis version 3 (7.3-7.6); used by train.scheme: staged, except seq_score / item_bias / concat_* which also apply to the joint models
+  d_t: 128                # dimension of the whitened, projected text t_i (<= the text-embedding dimension)
+  whiten: true            # PCA whitening fitted on training items (7.3)
+  item_repr: shrinkage    # shrinkage e = mu + lam delta, lam = n/(n+kappa) (7.4) | hard (ID if n >= 1 else content, R2) | id (ID only, R1)
+  kappa0: 5.0             # initial prior strength kappa (interactions at which behaviour and content weigh equally)
+  graph: leakfree         # leakfree (disjoint message / supervision edges, 7.5) | standard (supervised edge visible in the graph, E5)
+  message_frac: 0.75      # share of the training edges that build the graph in every epoch (the rest supervises the collaborative expert)
+  prior: true             # popularity prior b(i) with its own loss (7.6); false = no prior (E4)
+  seq_score: dot          # sequential expert / SASRec scoring: dot (norm can carry popularity) | cosine (AO19)
+  item_bias: none         # joint models: none | free (per-item bias) | count (count-based prior b(n))   (AO20)
+  concat_op: cat          # family concat: cat (F0, concatenation fusion) | mean (F2, additive fusion)
+  concat_avail: false     # family concat: add availability flags and log-counts as inputs (F4)
   sasrec: {layers: 2, heads: 2}
   gru: {layers: 1}
 
@@ -102,6 +115,10 @@ train:
   loss: sampled           # sampled (softmax over positive + n_neg negatives) | full (softmax over ALL training items; needs the user-level gate for AFHE)
   n_neg: 100              # negatives per positive (loss: sampled)
   neg_uniform_mix: 0.5    # share of uniform negatives; the rest is stratified over popularity segments
+  scheme: joint           # joint = one network, one loss (baselines, family proto / acc) | staged = thesis 7.9: experts with their own losses, then the gate (family afhe)
+  p_delta: 0.1            # delta-dropout: probability a residual delta_i is zeroed for a step, so mu is a competent stand-alone embedding (7.4)
+  rho: 0.0001             # weight of the penalty on delta (Gaussian prior around the content prediction)
+  distill: 0.1            # weight of the distillation of mu toward the representation of items with n >= 5
   p_cold: 0.2             # simulated cold start: probability an item's ID/graph evidence is masked for a training step
   p_hist: 0.1             # probability a history item's ID embedding is masked
   edge_dropout: 0.2       # LightGCN edge dropout
@@ -124,6 +141,8 @@ tune:
     lambda_aux: [0.1, 0.3, 1.0]
     lambda_entropy: [0.0, 0.01, 0.05]
     weight_floor: [0.0, 0.02]
+    p_delta: [0.0, 0.1, 0.2, 0.3]
+    distill: [0.0, 0.1, 0.5]
     loss: [sampled, full]    # only for models that can afford the full softmax (seq, lightgcn); acc pins it
 
 # ------------------------------------------------------------------------------------------------------
@@ -188,6 +207,7 @@ profiles:
     train.batch_size: 64
     train.n_neg: 20
     model.d_f: 16
+    model.d_t: 16
     model.psi_dim: 4
     model.gate_hidden: 16
     model.sasrec.layers: 1

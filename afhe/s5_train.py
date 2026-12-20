@@ -17,11 +17,12 @@ from .progress import bar, fmt_time
 from .s4_models import build_model
 
 HP_SECTION = {"lr": "train", "weight_decay": "train", "p_cold": "train", "edge_dropout": "train", "lambda_aux": "train",
-              "lambda_entropy": "train", "loss": "train", "dropout": "model", "d_f": "model", "weight_floor": "model"}
+              "lambda_entropy": "train", "loss": "train", "dropout": "model", "d_f": "model", "weight_floor": "model", "p_delta": "train", "distill": "train"}
 APPLIES = {"seq": {"lr", "weight_decay", "dropout", "d_f", "loss"}, "lightgcn": {"lr", "weight_decay", "d_f", "edge_dropout", "loss"},
-           "concat": {"lr", "weight_decay", "dropout", "d_f", "edge_dropout", "p_cold"}, "afhe": set(HP_SECTION) - {"loss"},
-           "acc": {"lr", "weight_decay", "dropout", "d_f", "edge_dropout", "lambda_aux", "weight_floor", "loss"}, "popularity": set()}
-COLD_AWARE = ("afhe", "concat")  # families designed for cold start: tuned on warm + cold validation; all others on warm validation only
+           "concat": {"lr", "weight_decay", "dropout", "d_f", "edge_dropout", "p_cold"}, "proto": set(HP_SECTION) - {"loss", "p_delta", "distill"},
+           "afhe": {"lr", "weight_decay", "dropout", "d_f", "p_delta", "distill", "weight_floor", "lambda_entropy"},
+           "acc": {"lr", "weight_decay", "dropout", "d_f", "edge_dropout", "lambda_aux", "weight_floor", "loss"}, "popularity": set(), "knn": set(), "prior": set()}
+COLD_AWARE = ("afhe", "proto", "concat")  # families designed for cold start: tuned on warm + cold validation; all others on warm validation only
 
 
 # ---------------------------------------------------------------- hyper-parameters
@@ -54,12 +55,13 @@ def run_key(cfg, hp, seed, kind, data_id):
 class Instances:
     """Training instances; histories are left-padded with 0."""
     def __init__(self, p, L):
-        u, y, h = [], [], []
+        u, y, h, e, off = [], [], [], [], 0
         for user, tr in p.train:
             for t in range(1, len(tr)):
-                u.append(user), y.append(tr[t]), h.append(tr[max(0, t - L):t])
+                u.append(user), y.append(tr[t]), h.append(tr[max(0, t - L):t]), e.append(off + t)
+            off += len(tr)   # edge ids follow the order of the training edges of the graph (s4_models.Net)
         assert u, "no training instances"
-        self.u, self.y, self.h = np.array(u, np.int64), np.array(y, np.int64), np.zeros((len(u), L), np.int64)
+        self.u, self.y, self.h, self.e = np.array(u, np.int64), np.array(y, np.int64), np.zeros((len(u), L), np.int64), np.array(e, np.int64)
         for i, x in enumerate(h):
             self.h[i, L - len(x):] = x
 
@@ -105,6 +107,20 @@ def _loss(score, parts, cfg, target, mask):
     return loss
 
 
+def _expert_loss(model, parts, cfg, target, mask, sup):
+    """Stage 1 of thesis 7.9: every expert and the prior has its OWN full-softmax cross-entropy (no gate in the loss, so no expert is rewarded through it).
+    The collaborative expert learns only from supervision edges (`sup`, the leak-free split); + penalty on delta and distillation of mu (7.4)."""
+    t = cfg.train
+    ce = lambda x, y: F.cross_entropy(x.masked_fill(mask, float("-inf")), y)
+    loss = 0.0
+    for k, s in zip(model.K, parts["S"]):
+        loss = loss + ((ce(s[sup], target[sup]) if sup.any() else 0.0) if k == "G" and sup is not None else ce(s, target))
+    if parts["b"] is not None:
+        loss = loss + ce(parts["b"][1:].expand_as(parts["S"][0]), target)
+    loss = loss + t.rho * model.delta_penalty()
+    return loss + t.distill * model.distill_loss(parts) if model.repr == "shrinkage" and t.distill > 0 else loss
+
+
 def _val(model, data, cfg, dev):
     """Warm / cold validation NDCG@10 by full ranking (cold = target without training interactions)."""
     v = data.p.val
@@ -125,11 +141,13 @@ def _save_ckpt(db, key, ep, model, opt, best, bad, info, spent):
     db.commit()
 
 
-def fit(cfg, data, dev, seed, log=None, desc="", db=None, key=None):
+def fit(cfg, data, dev, seed, log=None, desc="", db=None, key=None, epochs=None, validate=True):
     """Train one model; the best epoch (warm-validation NDCG@10, early stopping) is restored. With db + key, an epoch checkpoint is kept in the
-    database and an interrupted job continues from it. Returns (model, info)."""
+    database and an interrupted job continues from it. epochs / validate=False: train a fixed number of epochs without validation (the item-blocked
+    fold experts of stage 1 reuse the epoch count chosen for the base experts). Returns (model, info)."""
     torch.manual_seed(seed)
     t, rng, t0 = cfg.train, np.random.default_rng(seed), time.time()
+    E = epochs or t.epochs
     model = build_model(cfg, data).to(dev)
     params = [q for q in model.parameters() if q.requires_grad]
     info = {"n_params": int(sum(q.numel() for q in params)), "history": [], "best_epoch": 0}
@@ -138,7 +156,8 @@ def fit(cfg, data, dev, seed, log=None, desc="", db=None, key=None):
         return model, {**info, "val_warm": v["warm"], "val_cold": v["cold"], "seconds": time.time() - t0}
     opt = torch.optim.Adam(params, lr=t.lr, weight_decay=t.weight_decay)
     inst, neg, N, sim = Instances(data.p, data.L), Negatives(data.p, t.neg_uniform_mix, seed), data.p.n_items, cfg.family in COLD_AWARE
-    best, bad, full, start, spent = {"warm": -1.0, "cold": 0.0, "state": None}, 0, t.loss == "full", 1, 0.0
+    best, bad, start, spent = {"warm": -1.0, "cold": 0.0, "state": None}, 0, 1, 0.0
+    full = t.loss == "full" or getattr(model, "expert", False)        # experts of the staged scheme always use the full softmax
     not_train = torch.from_numpy(data.p.counts[1:] == 0).to(dev)[None, :]   # full softmax runs over TRAINING items only (no held-out item identity leaks)
     ck = db.one("SELECT data FROM ckpt WHERE key=?", (key,)) if db is not None and key else None
     if ck is not None:
@@ -148,24 +167,27 @@ def fit(cfg, data, dev, seed, log=None, desc="", db=None, key=None):
         best, bad, info["history"], info["best_epoch"], start, spent = s["best"], s["bad"], s["hist"], s["best_epoch"], s["ep"] + 1, s["spent"]
         if log:
             log.info(f"continuing from the epoch-{s['ep']} checkpoint")
-    for ep in range(start, t.epochs + 1):
+    for ep in range(start, E + 1):
         if bad >= t.patience:
             break
         e0, order, tot, nb = time.time(), rng.permutation(len(inst)), 0.0, 0
         model.train()
         opt.zero_grad()
-        pb = bar(total=-(-len(order) // t.batch_size), desc=f"{desc} epoch {ep}/{t.epochs}", unit="batch", leave=False)
+        # leak-free edge split (thesis 7.5): in every epoch a random message set builds the graph, the remaining edges supervise the collaborative expert
+        keep = torch.rand(len(model.graph.eu), device=dev) < cfg.model.message_frac if getattr(model, "leakfree", False) else None
+        pb = bar(total=-(-len(order) // t.batch_size), desc=f"{desc} epoch {ep}/{E}", unit="batch", leave=False)
         for si, s in enumerate(range(0, len(order), t.batch_size)):
             idx = order[s:s + t.batch_size]
             users, hist, pos = inst.batch(idx, dev)
+            sup = None if keep is None else ~keep[torch.from_numpy(inst.e[idx]).to(dev)]
             cold = None
             if sim and t.p_cold > 0:
                 cold = (torch.rand(N + 1, device=dev) < t.p_cold).float()
                 cold[0] = 0
-            step = types.SimpleNamespace(cold=cold, p_hist=t.p_hist if sim else 0.0, edge_dropout=t.edge_dropout)
+            step = types.SimpleNamespace(cold=cold, p_hist=t.p_hist if sim else 0.0, edge_dropout=t.edge_dropout, keep=keep, p_delta=t.p_delta if getattr(model, "v3", False) else 0.0)
             if full:
                 score, parts = model(users, hist, None, step)                       # [B, N] over all items
-                loss = _loss(score, parts, cfg, pos - 1, not_train)
+                loss = _expert_loss(model, parts, cfg, pos - 1, not_train, sup) if getattr(model, "expert", False) else _loss(score, parts, cfg, pos - 1, not_train)
             else:
                 cand = torch.cat([pos[:, None], torch.from_numpy(neg.sample(inst.y[idx], t.n_neg)).to(dev)], 1)
                 score, parts = model(users, hist, cand, step)
@@ -178,13 +200,13 @@ def fit(cfg, data, dev, seed, log=None, desc="", db=None, key=None):
             tot, nb = tot + float(loss.item()), nb + 1
             pb.update(1)
         pb.close()
-        v = _val(model, data, cfg, dev)
+        v = _val(model, data, cfg, dev) if validate else {"warm": 0.0, "cold": 0.0}
         info["history"].append({"epoch": ep, "loss": tot / nb, "warm": v["warm"], "cold": v["cold"], "sec": time.time() - e0})
         if log:
             el = spent + time.time() - t0
-            log.info(f"epoch {ep:2d}/{t.epochs} loss {tot / nb:.4f} | val NDCG@10 warm {v['warm']:.4f} cold {v['cold']:.4f} | {time.time() - e0:.0f}s, "
-                     f"elapsed {fmt_time(el)}, at most {fmt_time(el / ep * (t.epochs - ep))} left")
-        if v["warm"] > best["warm"]:
+            log.info(f"epoch {ep:2d}/{E} loss {tot / nb:.4f} | val NDCG@10 warm {v['warm']:.4f} cold {v['cold']:.4f} | {time.time() - e0:.0f}s, "
+                     f"elapsed {fmt_time(el)}, at most {fmt_time(el / ep * (E - ep))} left")
+        if not validate or v["warm"] > best["warm"]:
             best, bad, info["best_epoch"] = {**v, "state": _params(model)}, 0, ep
         else:
             bad += 1
@@ -263,7 +285,7 @@ def _eta(done, ran, total, t0):
 
 def best_hp(db, cfg, name, family, data):
     """Tuned hyper-parameters: a model of tune.models uses its own; other variants inherit their family's main model (afhe / afhe_acc)."""
-    for v in ((name,) if name in cfg.tune.models else (("afhe_acc",) if family == "acc" else ("afhe",))):
+    for v in ((name,) if name in cfg.tune.models else (("afhe_acc",) if family == "acc" else ("proto",) if family == "proto" else ("afhe",))):
         r = db.one("SELECT hp FROM best_hp WHERE variant=? AND data_id=?", (v, data.id))
         if r is not None:
             return json.loads(r["hp"])

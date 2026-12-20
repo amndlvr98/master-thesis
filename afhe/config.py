@@ -5,7 +5,7 @@ import yaml
 
 CONFIG_PATH = "configs/config.yaml"
 TEXT_FIELDS = ("title", "brand", "categories", "description")  # thesis 6.5: no review- or behaviour-derived fields
-FAMILIES = ("popularity", "seq", "lightgcn", "concat", "afhe", "acc")
+FAMILIES = ("popularity", "knn", "prior", "seq", "lightgcn", "concat", "proto", "afhe", "acc")
 
 
 class Cfg(dict):
@@ -104,7 +104,13 @@ def validate(cfg):
     assert e.max_seq_length > 0 and e.batch_size > 0, "embed.max_seq_length / batch_size must be positive"
     assert m.encoder in ("sasrec", "gru"), f"model.encoder={m.encoder!r}"
     assert m.seq_input in ("id_text", "id", "text"), f"model.seq_input={m.seq_input!r}"
-    assert m.gate in ("content", "count", "user", "rule", "fixed", "equal"), f"model.gate={m.gate!r}"
+    assert m.gate in ("content", "count", "user", "rule", "fixed", "equal", "stack", "rrf"), f"model.gate={m.gate!r}"
+    assert t.scheme in ("joint", "staged"), f"train.scheme={t.scheme!r}"
+    assert t.scheme == "staged" or m.gate not in ("stack", "rrf"), "model.gate stack / rrf need train.scheme: staged"
+    assert t.scheme == "joint" or t.loss == "full", "train.scheme: staged trains every expert with the full softmax (set train.loss: full)"
+    assert m.item_repr in ("shrinkage", "hard", "id") and m.graph in ("leakfree", "standard"), f"model.item_repr={m.item_repr!r} / model.graph={m.graph!r}"
+    assert m.seq_score in ("dot", "cosine") and m.item_bias in ("none", "free", "count") and m.concat_op in ("cat", "mean"), "model.seq_score / item_bias / concat_op invalid"
+    assert m.d_t >= 1 and 0 < m.message_frac < 1 and m.kappa0 > 0, "model.d_t >= 1, 0 < message_frac < 1, kappa0 > 0"
     assert t.loss in ("sampled", "full"), f"train.loss={t.loss!r}"
     assert m.fusion in ("score", "representation"), f"model.fusion={m.fusion!r}"
     assert m.branches and set(m.branches) <= {"L", "M", "G"}, f"model.branches={m.branches!r} must be a subset of L, M, G"
