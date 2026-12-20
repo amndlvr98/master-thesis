@@ -108,8 +108,8 @@ def item_terms(ev, log):
         pm, _ = restore(db, r["id"], data, ev.dev)
         with torch.no_grad():
             xs["p"] = z(pm.b().cpu().numpy()).astype(np.float32)
-    else:
-        log.warn(f"no final run of '{cfg.eval.prior_from}': the '+P' views are skipped")
+    elif cfg.eval.adjust.get("p"):
+        raise AssertionError(f"eval.adjust.p needs a finished final run of '{cfg.eval.prior_from}' (eval.prior_from) on this data set; train it first (python -m afhe train)")
     return {k: torch.from_numpy(v).to(ev.dev) for k, v in xs.items()}
 
 
@@ -147,6 +147,7 @@ def run(cfg, db, log, force=False):
         pb.update(1)
         model, _ = restore(db, r["id"], data, dev)
         views = [("", model)] + [(v, Adjust(model, xs[v]).to(dev)) for v, names in cfg.eval.adjust.items() if r["variant"] in names and v in xs]
+        log.info(f"{r['variant']} s{r['seed']}: views {[v or 'model' for v, _ in views]}")
         for view, m in views:
             sfx = f"_{view}" if view else ""
             if not force and has(r["id"], "test" + sfx) and has(r["id"], "val" + sfx):

@@ -101,7 +101,8 @@ def post(db, cfg):
     assert db.scalar("SELECT COUNT(*) FROM metrics WHERE split='test' AND metric='sparse_precision@10'") == n_runs, "sparse precision missing"
     staged = sum(1 for v in VARIANTS if C.load(profile="selftest", variant=v).train.scheme == "staged")
     assert db.scalar("SELECT COUNT(*) FROM operating WHERE view=''") == staged, "operating point missing for some staged runs"
-    assert db.scalar("SELECT COUNT(*) FROM operating WHERE view='p'") == len(cfg.eval.adjust.p), "+P views missing"
+    got = [x[0] for x in db.all("SELECT r.variant FROM operating o JOIN runs r ON r.id = o.run_id WHERE o.view='p' ORDER BY r.variant")]
+    assert sorted(got) == sorted(cfg.eval.adjust.p), f"+P views missing: expected {sorted(cfg.eval.adjust.p)}, got {got}; all views: {db.all('SELECT view, COUNT(*) FROM operating GROUP BY view')}"
     assert db.scalar("SELECT COUNT(*) FROM frontier WHERE view='' AND split='test'") > 0, "no frontier rows"
     assert db.scalar("SELECT COUNT(DISTINCT run_id) FROM ranks WHERE split='val'") >= n_runs, "validation ranks missing"
     assert db.scalar("SELECT COUNT(*) FROM gate WHERE grp='segment'") > 0, "no gate statistics"
