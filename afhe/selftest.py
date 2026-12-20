@@ -106,9 +106,10 @@ def post(db, cfg):
     assert db.scalar("SELECT COUNT(DISTINCT run_id) FROM ranks WHERE split='val'") >= n_runs, "validation ranks missing"
     assert db.scalar("SELECT COUNT(*) FROM gate WHERE grp='segment'") > 0, "no gate statistics"
     assert db.scalar("SELECT COUNT(*) FROM efficiency") == len(VARIANTS), "efficiency missing for some variants"
-    assert db.scalar("SELECT COUNT(*) FROM hypotheses") == 7, "hypotheses missing"
+    assert db.scalar("SELECT COUNT(*) FROM hypotheses") == 23, "hypotheses missing"
+    assert db.scalar("SELECT COUNT(*) FROM dominance") > 0 and db.scalar("SELECT COUNT(*) FROM strata") > 0, "dominance / strata missing"
     assert all(0 <= r[0] <= 1 for r in db.all("SELECT p_holm FROM tests WHERE p_holm IS NOT NULL")), "invalid Holm p-value"
-    assert db.scalar("SELECT COUNT(*) FROM tests WHERE endpoint IN ('P1','P2','P3','P4','ACC1','ACC3')") == 6, "primary / accuracy endpoints missing"
+    assert db.scalar("SELECT COUNT(*) FROM tests WHERE endpoint IN ('P1','P2','P3','P4','ACC1','ACC3')") == 7, "primary / accuracy endpoints missing"
     print("  test-set NDCG@10 (synthetic data, meaningless values - only the pipeline is checked):")
     for r in db.all("SELECT r.variant, m1.value AS a, m2.value AS s FROM runs r JOIN metrics m1 ON m1.run_id = r.id AND m1.segment='all' AND m1.metric='ndcg@10' "
                     "LEFT JOIN metrics m2 ON m2.run_id = r.id AND m2.segment='sparse' AND m2.metric='ndcg@10' WHERE r.kind='final' ORDER BY r.id"):

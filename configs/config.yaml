@@ -191,17 +191,20 @@ analysis:
   acc_ablations: [acc_no_text, acc_no_graph, acc_equal_gate, ao8_global_weights, ao14_staged, ao19_cosine, ao20_free_bias, ao20_count_prior]                                          # compared with afhe_acc
 
 # ------------------------------------------------------------------------------------------------------
-# STAGE 8  stats     (thesis 7.14)          python -m afhe stats
-#   P1 Sparse NDCG@10, P2 Cold NDCG@10 (paired-bootstrap superiority of AFHE vs the best baseline), P3 overall NDCG@10 (non-inferiority),
-#   Holm correction over P1-P3, P4 Spearman(log(1+n_i), g_L); ACC1-ACC3: accuracy of afhe_acc vs the best baseline (Holm over ACC1-ACC3).
-#   Everything else is exploratory. The best baseline is chosen on VALIDATION.
+# STAGE 8  stats     (thesis 7.15)          python -m afhe stats
+#   P1 Sparse Recall@50 and P2 Cold Recall@20 (cold-only pool): superiority of afhe at gamma* over the strongest baseline incl. its +P/+C/+B views; P4 routing regret of the
+#   learned gate vs the count-rule gate; Holm over P1, P2, P4. P3: overall and warm-macro NDCG@10 non-inferiority (intersection-union, margin delta_rel).
+#   ACC1-ACC3: accuracy of afhe_acc vs the strongest baseline (Holm). Ablation deltas: exploratory, Benjamini-Hochberg. Strongest baselines are chosen on VALIDATION.
 # ------------------------------------------------------------------------------------------------------
 stats:
-  bootstrap: 10000        # paired bootstrap resamples over users (per-user metrics averaged over seeds)
+  bootstrap: 10000        # two-level bootstrap resamples: seeds, then users (item clusters for segment endpoints) (7.15)
   alpha: 0.05
   delta_rel: 0.03         # non-inferiority margin (thesis 7.15: 3% relative; must exceed twice the seed standard deviation, appendix C): allowed relative NDCG@10 loss overall (fix it BEFORE looking at test results)
   best_baseline_from: [popularity, knn, prior, gru4rec, sasrec, sasrec_text, lightgcn, content_only, concat_fusion, f2_additive, f4_concat_avail]   # pool for P1-P3 (plain models)
-  single_branch: [gru4rec, sasrec, sasrec_text, lightgcn, content_only, knn]      # H2: best single-branch model
+  rule_gate: g3_rule_gate # P4 / H7: the count-rule gate the learned gate is compared with (routing regret)
+  p4_segment: sparse      # target subset of P4
+  debias_rho: [0.5, 1.0]  # H11: popularity-debiased Recall@50 with weights n_target^-rho
+  dominance: [popularity, knn, prior, sasrec, sasrec_text, lightgcn, content_only, concat_fusion, f4_concat_avail, sasrec+P, concat_fusion+P, afhe]   # Pareto dominance, warm-up and history strata
   acc_baselines: [popularity, gru4rec, sasrec, sasrec_text, lightgcn, content_only, concat_fusion]                      # pool for ACC1-ACC3
 
 # ------------------------------------------------------------------------------------------------------
@@ -270,9 +273,11 @@ profiles:
     compute.device: cuda
     data.user_sample_pct: 8
     data.max_users: 20000
-  main:                   # MODIFIER: thesis-scale settings (e.g. colab+main)
+  main:                   # MODIFIER: thesis-scale settings (e.g. colab+main); thesis 8.2 / appendix B: 5 seeds, 40 trials, up to 200 epochs with patience 10, K = 5 folds
     train.seeds: [1, 2, 3, 4, 5]
-    tune.trials: 6
+    tune.trials: 40
+    train.epochs: 200
+    train.patience: 10
     stats.bootstrap: 10000
 
 # ======================================================================================================

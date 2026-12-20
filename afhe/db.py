@@ -48,6 +48,11 @@ MIGRATIONS = [
     CREATE TABLE frontier(run_id INTEGER, view TEXT, split TEXT, gamma REAL, segment TEXT, metric TEXT, value REAL);
     CREATE INDEX ix_frontier ON frontier(run_id, view, split);
     """,
+    """
+    ALTER TABLE tests ADD COLUMN p_bh REAL;
+    CREATE TABLE dominance(model TEXT, other TEXT, d_all REAL, lo_all REAL, d_sparse REAL, lo_sparse REAL, dominates INTEGER, data_id TEXT);
+    CREATE TABLE strata(model TEXT, kind TEXT, key INTEGER, metric TEXT, value REAL, n INTEGER, data_id TEXT);
+    """,
 ]
 
 
