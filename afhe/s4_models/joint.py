@@ -16,7 +16,7 @@ def resolve(cfg):
     if f == "lightgcn":
         return [COLLABORATIVE], "equal", "score"
     if f == "concat":
-        return [SEMANTIC, SEQUENTIAL, COLLABORATIVE], "equal", "concat"
+        return list(m.branches), "equal", "concat"                     # F0 uses all three experts; F1 / D8 name a subset in model.branches
     return list(m.branches), m.gate, m.fusion  # afhe and acc
 
 
@@ -51,9 +51,9 @@ class JointNet(EvidenceTables):
             with torch.no_grad():
                 self.id.weight[0].zero_()
         self.enc = ENCODERS[m.encoder](d, m[m.encoder], m.dropout, data.L) if self.needs_seq else None
-        self.WL = nn.Linear(d, d, bias=False) if (SEMANTIC in K or self.concat) else None
+        self.WL = nn.Linear(d, d, bias=False) if SEMANTIC in K else None
         edges = np.concatenate([np.stack([np.full(len(tr), u), tr], 1) for u, tr in p.train]).astype(np.int64)
-        self.graph = Graph(p.n_users, n, d, m.gcn_layers, edges) if (COLLABORATIVE in K or self.concat) else None
+        self.graph = Graph(p.n_users, n, d, m.gcn_layers, edges) if COLLABORATIVE in K else None
         self.logtau = nn.Parameter(torch.full((len(K),), math.log(10.0)))      # learnable temperature per branch
         self.glog = nn.Parameter(torch.zeros(len(K)))                          # gate 'fixed': global weights
         self.rule = nn.Parameter(torch.tensor([1.0, 0.5]))                     # gate 'rule': g_L = sigmoid(a - b log(1+n_i))
@@ -65,7 +65,7 @@ class JointNet(EvidenceTables):
                 self.psi_u = nn.Linear(d, m.psi_dim)
             if self.gate_mode == "content":
                 self.psi_i = nn.Linear(Dt, m.psi_dim)
-        self.cat_op, self.cat_avail = m.concat_op, bool(m.concat_avail)   # fusion-family members F2 (mean instead of concatenation) and F4 (+ availability inputs)
+        self.cat_op, self.cat_avail, self.expert_dropout = m.concat_op, bool(m.concat_avail), m.expert_dropout   # fusion family: F2 mean, F4 + availability inputs, F9 expert dropout
         self.Wa = nn.Linear(d, 2) if self.concat and self.cat_avail else None
         self.bias = nn.Parameter(torch.zeros(n + 1)) if self.ib == "free" else None                   # accuracy track AO20: free per-item bias ...
         self.cprior = Prior(Dt, float(np.log1p(p.counts.max())), content=False) if self.ib == "count" else None   # ... or count-based prior b(n)
@@ -124,8 +124,14 @@ class JointNet(EvidenceTables):
         if self.graph is not None:
             gu, gi = self.graph.embeddings(step.edge_dropout if step is not None else 0.0)
         if self.concat:  # baseline: concatenate [text | sequence | graph] on both sides, one dot product
-            uq, it = [self.WL(hu), hu, gu[users]], [tt, self.id.weight * a[:, None], gi * a[:, None]]
-            s = dot_scores(torch.cat(uq, -1), torch.cat(it, -1), cand) if self.cat_op == "cat" else dot_scores(sum(uq) / 3, sum(it) / 3, cand)
+            side = {SEMANTIC: lambda: (self.WL(hu), tt), SEQUENTIAL: lambda: (hu, self.id.weight * a[:, None]), COLLABORATIVE: lambda: (gu[users], gi * a[:, None])}
+            pairs = [side[k]() for k in self.K]
+            if self.training and self.expert_dropout > 0:     # F9: a whole expert disappears from both sides for this step; at least one stays
+                keep = torch.rand(len(pairs)) >= self.expert_dropout
+                keep[torch.randint(len(pairs), (1,))] = True
+                pairs = [(u * float(k), i * float(k)) for (u, i), k in zip(pairs, keep)]
+            uq, it = [u for u, _ in pairs], [i for _, i in pairs]
+            s = dot_scores(torch.cat(uq, -1), torch.cat(it, -1), cand) if self.cat_op == "cat" else dot_scores(sum(uq) / len(uq), sum(it) / len(it), cand)
             if self.Wa is not None:  # F4: availability flags and log-counts as extra inputs, no gate
                 s = s + (self.Wa(hu)[:, None, :] * per_item(torch.stack([torch.log1p(self.counts), a], -1), cand, B)).sum(-1)
             return s, None

@@ -59,7 +59,7 @@ class Fuser(nn.Module):
         self.register_buffer("Twn", F.normalize(Tw, dim=-1))
         self.register_buffer("q", torch.log1p(torch.from_numpy(np.asarray(data.ntok, dtype=np.float32))))
         dr = 7 + K
-        din = {"content": dr + K + 2 * psi, "count": 4, "user": psi + 2, "stack": dr + K}.get(m.gate)
+        din = {"content": dr + K + 2 * psi, "hard": dr + K + 2 * psi, "count": 4, "user": psi + 2, "stack": dr + K}.get(m.gate)
         if din:
             self.mlp = nn.Sequential(nn.Linear(din, m.gate_hidden), nn.ReLU(), nn.Linear(m.gate_hidden, 1 if m.gate == "stack" else K))
         self.wpi, self.wpu = nn.Linear(m.d_t, psi), nn.Linear(m.d_t, psi)
@@ -100,16 +100,18 @@ class Fuser(nn.Module):
         g = None
         if self.mode == "stack":
             s0 = self.mlp(torch.cat([r, St * A], -1)).squeeze(-1)
+        elif self.mode == "poe":                              # F12: product of experts = sum of the calibrated per-expert log-probabilities over the available experts
+            s0 = (A * F.log_softmax(Sc.masked_fill(A == 0, float("-inf")), 1).nan_to_num(0.0)).sum(-1)
         elif self.mode == "rrf":                              # reciprocal rank fusion over the available experts (training-free)
             s0 = sum(A[..., j] / (60.0 + St[..., j].argsort(1, descending=True).argsort(1) + 1) for j in range(K))
         else:
-            if self.mode in ("content", "count", "user"):
+            if self.mode in ("content", "hard", "count", "user"):
                 m_ = (hist > 0).float().unsqueeze(-1)
                 pu = self.wps(parts["hu"]) if self.state_summary and parts.get("hu") is not None else self.wpu((self.Tw[hist] * m_).sum(1) / m_.sum(1).clamp(min=1))
                 if self.mode == "user":
                     logit = self.mlp(torch.cat([pu, nu[:, :1], Lu[:, :1]], -1)).unsqueeze(1)
                 else:
-                    logit = self.mlp(torch.cat([r, Sc.detach(), it(self.wpi(self.Tw)), pu[:, None, :].expand(-1, n.shape[1], -1)], -1) if self.mode == "content" else r[..., :4])
+                    logit = self.mlp(torch.cat([r, Sc.detach(), it(self.wpi(self.Tw)), pu[:, None, :].expand(-1, n.shape[1], -1)], -1) if self.mode in ("content", "hard") else r[..., :4])
             elif self.mode == "fixed":
                 logit = self.glog.expand_as(St)
             else:
@@ -121,6 +123,8 @@ class Fuser(nn.Module):
                 g = one * gs + (1 - one) * oth / oth.sum(-1, keepdim=True).clamp(min=1) * (1 - gs)
             else:
                 g = torch.softmax(logit if self.mode == "user" else logit.masked_fill(~Ab, float("-inf")), -1)
+            if self.mode == "hard":                           # F15: hard routing, one expert per pair (straight-through gradient)
+                g = F.one_hot(g.argmax(-1), K).to(g) + g - g.detach()
             if self.eps > 0:                                  # weight floor over the available experts
                 nA = Ab.float().sum(-1, keepdim=True)
                 g = Ab.float() * self.eps + (1 - self.eps * nA) * g

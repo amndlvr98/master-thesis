@@ -337,8 +337,14 @@ class Report:
         c.append(("Evaluation is full ranking over all items", "met" if done("eval") else "not met", f'{db.stage_info("eval").get("test_users", "")} test users'))
         t = self.q("SELECT variant, COUNT(*) n FROM runs WHERE kind='tune' AND data_id=? GROUP BY variant", (self.data_id,))
         c.append(("Equal tuning budget for every tuned model", "met" if t and len({x["n"] for x in t}) == 1 else "not met", ", ".join(f'{x["variant"]}:{x["n"]}' for x in t[:6])))
-        k = self.q("SELECT variant, COUNT(*) n FROM runs WHERE kind='final' AND data_id=? AND variant!='popularity' GROUP BY variant", (self.data_id,))
+        k = self.q("SELECT variant, COUNT(*) n FROM runs WHERE kind='final' AND data_id=? AND variant NOT IN ('popularity', 'knn') GROUP BY variant", (self.data_id,))
         c.append(("Same number of seeds for every model", "met" if k and len({x["n"] for x in k}) == 1 else "not met", f'{k[0]["n"]} seeds' if k else ""))
+        family = (self.cfg.get("analysis") or {}).get("fusion_family", [])
+        sizes = {x["variant"]: x["n"] for x in self.q("SELECT variant, AVG(n_params) n FROM runs WHERE kind='final' AND data_id=? GROUP BY variant", (self.data_id,)) if x["variant"] in family}
+        if len(sizes) > 1:
+            med = sorted(sizes.values())[len(sizes) // 2]
+            off = sorted(v for v, n in sizes.items() if abs(n - med) > 0.1 * med)
+            c.append(("Fusion-family members have the same parameter budget (+-10% of the median)", "met" if not off else "not met", f"outside: {', '.join(off)}" if off else f"median {med:,.0f}"))
         si = db.stage_info("stats")
         c.append(("Strongest baselines and operating point chosen on validation", "met" if si.get("strongest") else "not met", str(si.get("strongest", ""))))
         cv = si.get("seed_cv_pct", {})

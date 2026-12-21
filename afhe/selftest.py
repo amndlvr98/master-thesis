@@ -52,7 +52,7 @@ VARIANTS = ["popularity", "knn", "prior", "gru4rec", "sasrec", "sasrec_text", "l
             "afhe", "g1_unmasked", "g2_count_gate", "g3_rule_gate", "g4_fixed_weights", "g5_insample_gate", "f6_user_gate", "f13_stacking", "f14_rrf", "r1_id_only",
             "r2_hard_switch", "e1_no_semantic", "e3_no_graph", "e4_no_prior", "e5_standard_graph", "afhe_acc", "acc_no_text", "acc_equal_gate", "ao8_global_weights",
             "ao14_staged", "ao19_cosine", "ao20_free_bias", "ao20_count_prior", "r3_fixed_kappa", "r5_cold_drop", "r5_cold_unknown", "pr2_prior_no_content",
-            "g6_random_mask", "g11_text_summary", "l1_sasrec_logq"]
+            "g6_random_mask", "g11_text_summary", "l1_sasrec_logq", "f12_poe", "f15_hard_routing", "f1_concat_no_graph", "f9_concat_dropout", "f3_gated_sum"]
 
 
 def models(db, cfg, sets):
