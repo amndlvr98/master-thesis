@@ -428,6 +428,10 @@ class Report:
             return "".join(out) + "<p>Run <code>python -m afhe stats</code>.</p>"
         s = self.db.stage_info("stats")
         out.append(f'<p>Two-level paired bootstrap, seeds then users (item clusters for segment endpoints), {s.get("bootstrap", "")} resamples. Strongest baselines by validation: <b>{esc(str(s.get("strongest")))}</b>. Margin δ = {s.get("delta_rel")}. P1, P2, P4: Holm; P3: both components at α (intersection-union).</p>')
+        strongest = s.get("strongest") or {}
+        if isinstance(strongest, dict) and strongest:
+            what = {"P1": "P1  Sparse Recall@50", "P2": "P2  Cold Recall@20 (cold-only pool)", "P3": "P3  overall NDCG@10", "P3m": "P3  warm-macro NDCG@10"}
+            out.append(self.table("Strongest baselines (chosen on validation)", ["Endpoint", "Strongest baseline"], [[what.get(k, k), v or "none evaluated"] for k, v in strongest.items()]))
         rel = lambda t: t["estimate"] if t["endpoint"] == "P3" else json.loads(t["detail"] or "{}").get("relative_gain")
         sc = max([abs(rel(t) or 0) for t in tests] + [1e-9])
         rows = [[t["endpoint"], t["model"], t["baseline"] or "", f'{t["metric"]} / {t["segment"]}', f'{t["n"]:,}', f4(t["estimate"]),
@@ -487,7 +491,66 @@ class Report:
                 by.setdefault(x["model"], {})[x["key"]] = x["value"]
             out.append("<h3>Warm-up curve: NDCG@10 by training count of the target item</h3>")
             out.append(self.table("Warm-up", ["Model", *lab], [[m, *[f4(v.get(k)) for k in range(len(lab))]] for m, v in by.items()]))
+        out += [self.frontier(), self.k_curves(), self.pool_table(), self.seed_table()]
         return "".join(out)
+
+    def frontier(self):
+        """gamma-frontier (thesis 7.10): overall NDCG@10 against Sparse Recall@50 while the strength of the item term grows from 0 (left end of each line to its right end)."""
+        rows = self.q("SELECT r.variant, f.view, f.gamma, f.segment, AVG(f.value) v FROM frontier f JOIN runs r ON r.id = f.run_id WHERE f.split='test' AND r.data_id=? "
+                      "AND ((f.segment='all' AND f.metric='ndcg@10') OR (f.segment='sparse' AND f.metric='recall@50')) GROUP BY r.variant, f.view, f.gamma, f.segment ORDER BY f.gamma", (self.data_id,))
+        points = {}
+        for r in rows:
+            points.setdefault((r["variant"], r["view"]), {}).setdefault(r["gamma"], {})[r["segment"]] = r["v"]
+        suffix, series = {"": "", "p": "+P", "c": "+C", "b": "+B"}, {}
+        for (variant, view), by_gamma in points.items():
+            line = [(v["all"], v["sparse"]) for _, v in sorted(by_gamma.items()) if len(v) == 2]
+            if len(line) > 1:
+                series[variant + suffix.get(view, view)] = line
+        keep = (["afhe"] if "afhe" in series else []) + [n for n in series if n.endswith("+P")][:6]
+        if not keep:
+            return ""
+        return ("<h3>Frontier: overall NDCG@10 against Sparse Recall@50 as the item term grows</h3><p class=sub>One line per model; every point is one strength on the grid "
+                "(mean over seeds, test). A model that only buys Sparse recall with the prior moves left as it moves up; AFHE should reach higher at the same NDCG.</p>"
+                + self.lines({n: series[n] for n in keep}, "overall NDCG@10", "Sparse Recall@50"))
+
+    def k_curves(self):
+        """Sparse Recall@K for the cut-offs of eval.ks: the afhe curve and the five strongest others at the largest K."""
+        rows = self.q("SELECT r.variant, m.metric, AVG(m.value) v FROM metrics m JOIN runs r ON r.id = m.run_id WHERE m.split='test' AND m.segment='sparse' AND m.metric LIKE 'recall@%' "
+                      "AND r.kind='final' AND r.data_id=? GROUP BY r.variant, m.metric", (self.data_id,))
+        curves = {}
+        for r in rows:
+            curves.setdefault(r["variant"], []).append((int(r["metric"].split("@")[1]), r["v"]))
+        curves = {v: sorted(c) for v, c in curves.items() if len(c) > 1}
+        others = sorted((v for v in curves if v != "afhe"), key=lambda v: -curves[v][-1][1])[:5]
+        keep = [v for v in ["afhe", *others] if v in curves]
+        return ("<h3>Sparse Recall@K</h3>" + self.lines({v: curves[v] for v in keep}, "K", "Sparse Recall@K")) if keep else ""
+
+    def pool_table(self):
+        """Ranking quality of cold targets in the two pools (thesis 6.5, 7.14): CWP, mean percentile rank, Recall@20 inside the cold-only pool."""
+        rows = self.q("SELECT r.variant, m.split, m.segment, m.metric, AVG(m.value) v FROM metrics m JOIN runs r ON r.id = m.run_id WHERE r.kind='final' AND r.data_id=? AND "
+                      "((m.split='test' AND ((m.segment='cold' AND m.metric IN ('cwp', 'mpr')) OR (m.segment='all' AND m.metric='mpr'))) "
+                      "OR (m.split='test_coldpool' AND m.segment='cold' AND m.metric IN ('recall@20', 'mpr'))) GROUP BY r.variant, m.split, m.segment, m.metric", (self.data_id,))
+        by = {}
+        for r in rows:
+            by.setdefault(r["variant"], {})[(r["split"], r["segment"], r["metric"])] = r["v"]
+        cols = (("CWP (cold)", ("test", "cold", "cwp")), ("MPR all", ("test", "all", "mpr")), ("MPR cold", ("test", "cold", "mpr")),
+                ("Cold-pool Recall@20", ("test_coldpool", "cold", "recall@20")), ("Cold-pool MPR", ("test_coldpool", "cold", "mpr")))
+        body = [[v, *[f4(m.get(key)) for _, key in cols]] for v, m in sorted(by.items(), key=lambda x: -(x[1].get(cols[0][1]) or 0))]
+        return ("<h3>Cold targets: CWP, MPR and the cold-only pool</h3><p class=sub>CWP = share of warm candidates a cold target outranks (0.5 = chance, higher is better). "
+                "MPR = mean rank / pool size (lower is better).</p>" + self.table("Cold pools", ["Model", *[c for c, _ in cols]], body)) if body else ""
+
+    def seed_table(self):
+        """Seed-to-seed variation of the final runs (thesis 7.15: the non-inferiority margin must exceed twice this)."""
+        rows = self.q("SELECT r.variant, r.seed, m.segment, m.metric, m.value FROM metrics m JOIN runs r ON r.id = m.run_id WHERE m.split='test' AND r.kind='final' AND r.data_id=? "
+                      "AND ((m.segment='all' AND m.metric='ndcg@10') OR (m.segment='sparse' AND m.metric='recall@50'))", (self.data_id,))
+        values = {}
+        for r in rows:
+            values.setdefault((r["variant"], r["segment"]), []).append(r["value"])
+        models = sorted({v for v, _ in values})
+        sd = lambda xs: (sum((x - sum(xs) / len(xs)) ** 2 for x in xs) / (len(xs) - 1)) ** 0.5 if len(xs) > 1 else None
+        cell = lambda xs: "" if not xs else f'{sum(xs) / len(xs):.4f} +- {f4(sd(xs))}' if sd(xs) is not None else f4(xs[0])
+        body = [[v, len(values.get((v, "all"), [])), cell(values.get((v, "all"))), cell(values.get((v, "sparse")))] for v in models]
+        return "<h3>Seed variation</h3>" + self.table("Seeds", ["Model", "Final runs", "NDCG@10 (mean +- sd)", "Sparse Recall@50 (mean +- sd)"], body) if body else ""
 
     def gate(self):
         out = ["<h2 id=gate>Gate</h2>"]
