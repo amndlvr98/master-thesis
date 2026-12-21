@@ -9,7 +9,7 @@ module per stage.
 | 1 | `data` | `s1_data` | 6.1, 6.5 | users, items with text, interactions |
 | 2 | `protocol` | `s2_protocol` | 6.2-6.4 | cold-item roles, training counts, segments |
 | 3 | `embed` | `s3_embed` | 7.3 | text embeddings, token counts |
-| 4-5 | `tune`, `train` | `s4_models`, `s5_train` | 7.4-7.11, 7.9 | tuning trials, best hyper-parameters, runs, epochs, model weights |
+| 4-5 | `tune`, `train` | `s4_models/`, `s5_train`, `s5_fuse` | 7.4-7.11, 7.9 | tuning trials, best hyper-parameters, runs, epochs, model weights |
 | 6 | `eval` | `s6_eval` | 7.12-7.13 | per-user ranks, metrics per segment, exposure |
 | 7 | `analyze` | `s7_analyze` | 7.15 | gate statistics, efficiency |
 | 8 | `stats` | `s8_stats` | 7.14 | endpoints P1-P4 and ACC1-ACC3, hypotheses H1-H7, ablation deltas |

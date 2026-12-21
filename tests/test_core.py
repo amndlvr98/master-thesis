@@ -94,7 +94,7 @@ def test_fold_data_removes_every_interaction_of_the_fold_items():
 def test_leak_free_graph_ignores_masked_edges():
     """A supervised edge must not influence the graph that scores it: masking an edge = never having had it."""
     edges = np.array([[1, 1], [1, 2], [2, 2], [3, 3]], np.int64)
-    g_all, g_cut = Graph(3, 3, 4, 2, edges, v3=True), Graph(3, 3, 4, 2, edges[[0, 2, 3]], v3=True)
+    g_all, g_cut = Graph(3, 3, 4, 2, edges, content_init=True), Graph(3, 3, 4, 2, edges[[0, 2, 3]], content_init=True)
     g_cut.U.weight.data.copy_(g_all.U.weight.data)
     xi0 = torch.randn(4, 4)
     a = g_all._propagate(0.0, xi0, torch.tensor([True, False, True, True]))

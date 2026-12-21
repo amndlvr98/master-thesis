@@ -115,6 +115,7 @@ def validate(cfg):
     assert m.seq_input in ("id_text", "id", "text"), f"model.seq_input={m.seq_input!r}"
     assert m.gate in ("content", "count", "user", "rule", "fixed", "equal", "stack", "rrf"), f"model.gate={m.gate!r}"
     assert t.scheme in ("joint", "staged"), f"train.scheme={t.scheme!r}"
+    assert t.scheme == "joint" or cfg.family in ("afhe", "acc"), f"train.scheme: staged is defined for the families afhe and acc, not {cfg.family!r}"
     assert t.scheme == "staged" or m.gate not in ("stack", "rrf"), "model.gate stack / rrf need train.scheme: staged"
     assert t.scheme == "joint" or t.loss == "full", "train.scheme: staged trains every expert with the full softmax (set train.loss: full)"
     assert m.item_repr in ("shrinkage", "hard", "id") and m.graph in ("leakfree", "standard"), f"model.item_repr={m.item_repr!r} / model.graph={m.graph!r}"

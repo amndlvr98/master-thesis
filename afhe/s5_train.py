@@ -61,7 +61,7 @@ class Instances:
         for user, tr in p.train:
             for t in range(1, len(tr)):
                 u.append(user), y.append(tr[t]), h.append(tr[max(0, t - L):t]), e.append(off + t)
-            off += len(tr)   # edge ids follow the order of the training edges of the graph (s4_models.Net)
+            off += len(tr)   # edge ids follow the order of the training edges of the graph (s4_models.ExpertNet / JointNet)
         assert u, "no training instances"
         self.u, self.y, self.h, self.e = np.array(u, np.int64), np.array(y, np.int64), np.zeros((len(u), L), np.int64), np.array(e, np.int64)
         for i, x in enumerate(h):
@@ -159,7 +159,7 @@ def fit(cfg, data, dev, seed, log=None, desc="", db=None, key=None, epochs=None,
     opt = torch.optim.Adam(params, lr=t.lr, weight_decay=t.weight_decay)
     inst, neg, N, sim = Instances(data.p, data.L), Negatives(data.p, t.neg_uniform_mix, seed), data.p.n_items, cfg.family in COLD_AWARE
     best, bad, start, spent = {"warm": -1.0, "cold": 0.0, "state": None}, 0, 1, 0.0
-    full = t.loss == "full" or getattr(model, "expert", False)        # experts of the staged scheme always use the full softmax
+    full = t.loss == "full" or getattr(model, "staged", False)        # experts of the staged scheme always use the full softmax
     not_train = torch.from_numpy(data.p.counts[1:] == 0).to(dev)[None, :]   # full softmax runs over TRAINING items only (no held-out item identity leaks)
     ck = db.one("SELECT data FROM ckpt WHERE key=?", (key,)) if db is not None and key else None
     if ck is not None:
@@ -186,10 +186,10 @@ def fit(cfg, data, dev, seed, log=None, desc="", db=None, key=None, epochs=None,
             if sim and t.p_cold > 0:
                 cold = (torch.rand(N + 1, device=dev) < t.p_cold).float()
                 cold[0] = 0
-            step = types.SimpleNamespace(cold=cold, p_hist=t.p_hist if sim else 0.0, edge_dropout=t.edge_dropout, keep=keep, p_delta=t.p_delta if getattr(model, "v3", False) else 0.0)
+            step = types.SimpleNamespace(cold=cold, p_hist=t.p_hist if sim else 0.0, edge_dropout=t.edge_dropout, keep=keep, p_delta=t.p_delta if getattr(model, "staged", False) else 0.0)
             if full:
                 score, parts = model(users, hist, None, step)                       # [B, N] over all items
-                loss = _expert_loss(model, parts, cfg, pos - 1, not_train, sup) if getattr(model, "expert", False) else _loss(score, parts, cfg, pos - 1, not_train)
+                loss = _expert_loss(model, parts, cfg, pos - 1, not_train, sup) if getattr(model, "staged", False) else _loss(score, parts, cfg, pos - 1, not_train)
             else:
                 cand = torch.cat([pos[:, None], torch.from_numpy(neg.sample(inst.y[idx], t.n_neg)).to(dev)], 1)
                 score, parts = model(users, hist, cand, step)

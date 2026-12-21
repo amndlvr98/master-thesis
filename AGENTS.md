@@ -1,6 +1,6 @@
 # AGENTS.md - rules for any AI assistant working on this repo
 
-Spec: `docs/PROPOSAL.md` (the thesis, version 3). Code: package `afhe/`, one module per stage, numbered like the thesis procedure:
+Spec: `docs/PROPOSAL.md` (the thesis, version 3). Code: package `afhe/`, one module per stage, numbered like the thesis procedure (`s4_models/` is a package: blocks, experts, fusion, joint, baselines; `constants.py` holds the segment ids and expert letters):
 `s1_data` -> `s2_protocol` -> `s3_embed` -> models + `s5_train` -> `s6_eval` -> `s7_analyze` -> `s8_stats` -> `s9_report`. CLI: `python -m afhe <command>`.
 
 ## Rules
