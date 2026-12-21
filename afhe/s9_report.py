@@ -149,7 +149,7 @@ class Report:
     # ------------------------------------------------------------------ charts (inline SVG)
     def forest(self, rows, delta):
         """rows: (label, sub, estimate, lo, hi, verdict, p_text, is_noninferiority), all relative to the baseline."""
-        W, L, P, H, R = 1000, 300, 330, 46, 350
+        W, L, P, H = 1000, 300, 330, 46
         xs = [v for r in rows for v in r[2:5]] + [0, -delta]
         lo, hi = min(xs), max(xs)
         pad = (hi - lo) * .08 or .01
@@ -327,7 +327,7 @@ class Report:
         return "".join(out)
 
     def checklist(self):
-        db, cfg, c = self.db, self.cfg, []
+        db, c = self.db, []
         done = lambda s: bool(db.stage_get(s) and db.stage_get(s)["status"] == "done")
         pinfo = db.stage_info("protocol")
         c.append(("Leakage checks passed (no cold item in training; test-cold never a validation target)", "met" if done("protocol") else "not met", "checked every time the protocol is built"))

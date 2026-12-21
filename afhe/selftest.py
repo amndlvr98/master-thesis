@@ -133,7 +133,6 @@ def run():
         s3_embed.run(cfg, db, Logger(db, "embed"))                      # must be skipped (idempotent)
         assert db.stage_done("embed", db.stage_get("embed")["input_hash"]), "stage status lost"
         try:
-            import torch  # noqa: F401
             models(db, cfg, sets)
             post(db, cfg)
         except ImportError:
