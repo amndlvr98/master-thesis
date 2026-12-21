@@ -35,7 +35,17 @@ compute:
 # STAGE 1  data      (thesis 6.1, 6.5)      python -m afhe data
 # ------------------------------------------------------------------------------------------------------
 data:
-  category: Electronics
+  source: amazon          # amazon (Amazon Reviews 2023 / 2018 / 2014 files, data sets A, B, R) | csv (any interaction + item table, data set C; see `csv` below)
+  category: Electronics   # data set A. Files <raw>/<category>*.jsonl[.gz] and <raw>/meta_<category>*.jsonl[.gz]; data set B: set another 2023 category (profile dataset_b)
+  meta_category: null     # file-name key of the metadata file when it differs from `category` (data set R: reviews_Beauty_5 / meta_Beauty)
+  csv:                    # data.source: csv. Files are read from paths.raw; columns map to the four allowed text fields
+    interactions: null    # file name of the interaction table
+    items: null           # file name of the item table
+    user: user_id         # column names in the interaction table
+    item: item_id
+    time: timestamp       # numeric (unix seconds) or any date string pandas can parse
+    item_id: item_id      # key column of the item table
+    fields: {title: [], brand: [], categories: [], description: []}   # item-table columns joined into each text field
   kcore: 5                # keep users and items with >= kcore interactions (applied after every sampling step)
   user_sample_pct: 100    # % of users read from the raw file (hash based, reproducible). Raise it if too few users survive the k-core.
   max_users: null         # upper bound on users after the k-core (null = none); searched so the k-core stays valid
@@ -47,9 +57,12 @@ data:
 # STAGE 2  protocol  (thesis 6.2-6.4)       python -m afhe protocol
 # ------------------------------------------------------------------------------------------------------
 protocol:
+  split: s1               # s1 = per-user leave-one-out with random cold items | s2 = organic new-item split (global time cutoffs) | s3 = temporal split, new-item targets dropped (6.3)
+  val_quantile: 0.80      # s2 / s3: training = interactions up to this quantile of all times; validation target = a user's first interaction up to test_quantile
+  test_quantile: 0.90     # s2 / s3: test target = a user's first interaction after this quantile
   max_seq_len: 50         # history length given to the models
-  cold_frac: 0.05         # test-cold items: removed from training, appear as test targets (and in test histories, text only)
-  val_cold_frac: 0.02     # validation-cold items (disjoint from test-cold): used to tune cold-start settings on validation
+  cold_frac: 0.05         # (s1) test-cold items: removed from training, appear as test targets (and in test histories, text only)
+  val_cold_frac: 0.02     # (s1) validation-cold items (disjoint from test-cold): used to tune cold-start settings on validation
   segments: {mode: mass, few_max: 5, head_mass: 0.25, mid_mass: 0.25, tail_max: 20, mid_max: 100}
                           # by TRAINING count n (6.4). mode mass: cold n=0 | few n <= few_max | Head = top items covering head_mass of the interaction mass | Mid = next mid_mass | Tail = rest
                           # mode count (sensitivity analysis): few <= few_max | tail <= tail_max | mid <= mid_max | head above
@@ -237,6 +250,26 @@ report:
 #  PART B  PROFILES      "section.option: value" overrides of Part A
 # ======================================================================================================
 profiles:
+  split_s2:               # organic new-item split on whatever data set the other profiles select
+    protocol.split: s2
+  split_s3:               # temporal split without a new-item focus (leakage sensitivity)
+    protocol.split: s3
+  dataset_b:              # data set B (thesis 6.1): a second Amazon 2023 category, confirmatory replication. Combine with others: --profile cpu+main+dataset_b
+    data.category: Beauty_and_Personal_Care
+  dataset_r:              # data set R: Amazon Beauty 5-core of the benchmark papers, ONLY for the reproduction diagnostic D0 (files reviews_Beauty_5.json.gz, meta_Beauty.json.gz)
+    data.category: reviews_Beauty_5
+    data.meta_category: meta_Beauty
+    data.kcore: 5
+  dataset_c_hm:           # data set C: H&M Personalized Fashion (transactions_train.csv + articles.csv from Kaggle), organic item churn: use with protocol.split s2
+    data.source: csv
+    data.csv.interactions: transactions_train.csv
+    data.csv.items: articles.csv
+    data.csv.user: customer_id
+    data.csv.item: article_id
+    data.csv.time: t_dat
+    data.csv.item_id: article_id
+    data.csv.fields: {title: [prod_name], brand: [department_name], categories: [product_group_name, product_type_name, garment_group_name], description: [detail_desc]}
+    protocol.split: s2
   selftest:               # synthetic data, runs in seconds (python -m afhe selftest)
     compute.device: cpu
     data.kcore: 3

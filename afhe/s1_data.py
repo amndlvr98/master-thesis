@@ -1,7 +1,9 @@
-"""STAGE 1  DATA  (thesis 6.1, 6.5)
-Raw Amazon reviews + item metadata -> hash-sampled users -> k-core -> items with a text template -> database tables
-`users`, `items`, `interactions`. Only title, brand, category path and description enter the item text."""
-import contextlib, gzip, io, json, os, re, time, zlib
+"""STAGE 1  DATA  (thesis 6.1, 6.2, 6.5)
+Raw interactions + item metadata -> hash-sampled users -> k-core -> items with a text template -> database tables
+`users`, `items`, `interactions`. Only title, brand, category path and description enter the item text.
+Sources (`data.source`): `amazon` = Amazon Reviews 2023 or the 2018 / 2014 files (data sets A, B, R); `csv` = any interaction table + item table with column
+mapping (data set C, e.g. H&M transactions + articles)."""
+import ast, contextlib, gzip, io, json, os, re, time, zlib
 import numpy as np
 import pandas as pd
 from .config import TEXT_FIELDS, fingerprint
@@ -10,6 +12,14 @@ STAGE = "data"
 
 
 # ---------------------------------------------------------------- raw file reading
+def _loads(line):
+    """One record of a metadata / review file: JSON, or a Python literal (the Amazon 2014 metadata files are not JSON)."""
+    try:
+        return json.loads(line)
+    except ValueError:
+        return ast.literal_eval(line)
+
+
 def find_file(raw_dir, category, meta):
     names = os.listdir(raw_dir) if os.path.isdir(raw_dir) else []
     hit = [n for n in names if category.lower() in n.lower() and ".json" in n.lower() and n.lower().startswith("meta") == meta]
@@ -66,7 +76,7 @@ def read_reviews(path, pct, max_lines):
                 u = _peek_user(line)
                 if u is not None and zlib.crc32(u.encode()) % 100 >= pct:
                     continue
-            d = json.loads(line)
+            d = _loads(line)
             u, i, t = d.get("user_id") or d.get("reviewerID"), d.get("parent_asin") or d.get("asin"), d.get("timestamp") or d.get("unixReviewTime")
             if u is None or i is None or t is None or (pct < 100 and zlib.crc32(str(u).encode()) % 100 >= pct):
                 continue
@@ -95,7 +105,7 @@ def read_meta(path, keep):
     out = {}
     with contextlib.closing(_lines(path, "metadata")) as lines:
         for line in lines:
-            d = json.loads(line)
+            d = _loads(line)
             a = d.get("parent_asin") or d.get("asin")
             if a in keep:
                 out[a] = extract_fields(d)
@@ -106,6 +116,28 @@ def build_text(fields, data_cfg):
     """Fixed item-text template: the allowed fields in configured order, each capped, joined by ' | '."""
     parts = [fields.get(f, "")[: data_cfg.max_chars[f]] for f in data_cfg.text_fields]
     return " | ".join(p for p in parts if p) or "unknown item"
+
+
+def read_csv_source(cfg, log):
+    """Data set C: interaction table (user, item, time) + item table; `data.csv.fields` maps the four text fields to item-table columns.
+    -> (raw interactions as the Amazon reader returns them, function keep -> {item: fields}, [(file name, size)])."""
+    d, c, root = cfg.data, cfg.data.csv, cfg.paths.raw
+    ipath, mpath = os.path.join(root, c.interactions), os.path.join(root, c.items)
+    with log.step(f"read {c.interactions}"):
+        raw = pd.read_csv(ipath, usecols=[c.user, c.item, c.time], nrows=d.max_lines, dtype={c.user: str, c.item: str})
+    ts = raw[c.time]
+    ts = ts.astype("int64") if pd.api.types.is_numeric_dtype(ts) else pd.to_datetime(ts).astype("int64") // 10 ** 9
+    raw = pd.DataFrame({"u": raw[c.user], "i": raw[c.item], "ts": ts}).drop_duplicates(["u", "i"])
+    if d.user_sample_pct < 100:
+        raw = raw[raw.u.map(lambda u: zlib.crc32(str(u).encode()) % 100 < d.user_sample_pct)]
+    items = pd.read_csv(mpath, dtype=str).fillna("")
+
+    def meta(keep):
+        out = {}
+        for row in items[items[c.item_id].isin(keep)].to_dict("records"):
+            out[row[c.item_id]] = {f: _clean(" ".join(row[col] for col in c.fields.get(f, []))) for f in TEXT_FIELDS}
+        return out
+    return raw, meta, [(os.path.basename(p), os.path.getsize(p)) for p in (ipath, mpath)]
 
 
 # ---------------------------------------------------------------- filtering
@@ -157,13 +189,20 @@ def _sample(cfg, path, log):
 # ---------------------------------------------------------------- stage entry point
 def run(cfg, db, log, force=False):
     d = cfg.data
-    rf, mf = find_file(cfg.paths.raw, d.category, False), find_file(cfg.paths.raw, d.category, True)
-    h = fingerprint(cfg, "data", extra=[(os.path.basename(p), os.path.getsize(p)) for p in (rf, mf)])
+    if d.source == "csv":
+        files = [(os.path.basename(os.path.join(cfg.paths.raw, p)), os.path.getsize(os.path.join(cfg.paths.raw, p))) for p in (d.csv.interactions, d.csv.items)]
+    else:
+        rf, mf = find_file(cfg.paths.raw, d.category, False), find_file(cfg.paths.raw, d.meta_category or d.category, True)
+        files = [(os.path.basename(p), os.path.getsize(p)) for p in (rf, mf)]
+    h = fingerprint(cfg, "data", extra=files)
     if not force and db.stage_done(STAGE, h):
         return log.info("up to date, skipped (--force to redo)")
     t0 = time.time()
-    raw = _sample(cfg, rf, log)
-    info = {"reviews_file": os.path.basename(rf), "meta_file": os.path.basename(mf), "sampled": _counts(raw)}
+    if d.source == "csv":
+        raw, meta_of, _ = read_csv_source(cfg, log)
+    else:
+        raw, meta_of = _sample(cfg, rf, log), (lambda keep: read_meta(mf, keep))
+    info = {"source": d.source, "reviews_file": files[0][0], "meta_file": files[1][0], "sampled": _counts(raw)}
     df = kcore(raw, d.kcore)
     info["after_kcore"] = _counts(df)
     if d.max_users and df.u.nunique() > d.max_users:
@@ -176,7 +215,7 @@ def run(cfg, db, log, force=False):
     codes, asins = df.i.factorize()
     df = df.assign(i=codes + 1).sort_values(["u", "ts"])
     with log.step("read item metadata"):
-        meta = read_meta(mf, set(asins))
+        meta = meta_of(set(asins))
     fields = [meta.get(a, dict.fromkeys(TEXT_FIELDS, "")) for a in asins]
     texts = [build_text(f, d) for f in fields]
     with db.tx():

@@ -1,7 +1,9 @@
 """STAGE 2  PROTOCOL  (thesis 6.2-6.4)
-Leave-one-out split per user (last item = test, second last = validation), held-out cold items (test-cold and a disjoint validation-cold
-set), item segments from TRAINING counts. Stored in `items.role/n_train/segment` and `users.n_train`; `load_protocol` rebuilds the arrays.
-  * test-cold / val-cold items: their interactions are removed from training; test-cold items are never validation targets
+Splits (`protocol.split`) and item segments from TRAINING counts. Stored in `items.role/n_train/segment` and `users.n_train`; `load_protocol` rebuilds the arrays.
+  s1  per-user leave-one-out (last item = test, second last = validation) with randomly held-out cold items (test-cold and a disjoint validation-cold set):
+      their interactions are removed from training; test-cold items are never validation targets
+  s2  organic new-item split: global time cutoffs; items whose first interaction is after the training cutoff are genuinely new (zero training count = Cold)
+  s3  the same temporal split without a new-item focus: targets of items unseen at the training cutoff are dropped (leakage sensitivity)
   * cold items may appear inside test/validation input histories (represented by text evidence only)"""
 import time
 from dataclasses import dataclass
@@ -51,6 +53,48 @@ def segment_ids(counts, seg):
     return ids
 
 
+def load_interactions(db):
+    """[(user, item, ts)] ordered by user, time, item (the documented tie-break)."""
+    return np.array(db.all("SELECT user, item, ts FROM interactions ORDER BY user, ts, item"), dtype=np.int64)
+
+
+def build_temporal(rows, n_items, L, seg, split, q_val, q_test):
+    """Thesis 6.3 S2 / S3. T_val and T_test are quantiles of all interaction times. Training = interactions up to T_val. A user's validation target is the first
+    interaction in (T_val, T_test], the test target the first one after T_test; the history is everything the user did before, last L items. Users without
+    training interactions are skipped. S3 keeps only targets of items that already existed at T_val; S2 keeps the organic new items (training count 0)."""
+    t_val, t_test = np.quantile(rows[:, 2], [q_val, q_test])
+    first_seen = np.full(n_items + 1, np.iinfo(np.int64).max)
+    np.minimum.at(first_seen, rows[:, 1], rows[:, 2])
+    known = (lambda i: True) if split == "s2" else (lambda i: first_seen[i] <= t_val)
+    users, start = np.unique(rows[:, 0], return_index=True)
+    train, val, test, trs, ucount = [], [], [], [], np.zeros(int(users.max()) + 1, np.int64)
+    for u, chunk in zip(users.tolist(), np.split(rows, start[1:])):
+        items, t = chunk[:, 1].astype(np.int32), chunk[:, 2]
+        tr = items[t <= t_val]
+        if len(tr) == 0:
+            continue
+        trs.append(tr)
+        ucount[u] = len(tr)
+        if len(tr) >= 2:
+            train.append((u, tr))
+        v, w = np.where((t > t_val) & (t <= t_test))[0], np.where(t > t_test)[0]
+        if len(v) and known(items[v[0]]):
+            val.append((u, items[:v[0]][-L:], int(items[v[0]])))
+        if len(w) and known(items[w[0]]):
+            test.append((u, items[:w[0]][-L:], int(items[w[0]])))
+    counts = np.bincount(np.concatenate(trs), minlength=n_items + 1).astype(np.int64)
+    return Protocol(int(users.max()), n_items, train, val, test, counts, ucount, segment_ids(counts, seg), np.zeros(n_items + 1, np.int8))
+
+
+def make_protocol(db, cfg, role=None):
+    """The protocol of cfg.protocol.split. s1 draws the held-out cold items (or takes `role`, the stored ones); s2 / s3 are deterministic."""
+    P, n = cfg.protocol, db.scalar("SELECT MAX(item) FROM items")
+    if P.split == "s1":
+        role = split_roles(n, P.cold_frac, P.val_cold_frac, cfg.seed) if role is None else role
+        return build_protocol(load_sequences(db), role, n, P.max_seq_len, P.segments)
+    return build_temporal(load_interactions(db), n, P.max_seq_len, P.segments, P.split, P.val_quantile, P.test_quantile)
+
+
 def load_sequences(db):
     rows = np.array(db.all("SELECT user, item FROM interactions ORDER BY user, ts, item"), dtype=np.int64)
     users, start = np.unique(rows[:, 0], return_index=True)
@@ -87,7 +131,7 @@ def load_protocol(db, cfg):
     role = np.zeros(n + 1, np.int8)
     for item, r in db.all("SELECT item, role FROM items"):
         role[item] = ROLES.index(r)
-    p = build_protocol(load_sequences(db), role, n, cfg.protocol.max_seq_len, cfg.protocol.segments)
+    p = make_protocol(db, cfg, role)
     verify(p)
     return p
 
@@ -101,7 +145,7 @@ def run(cfg, db, log, force=False):
     t0 = time.time()
     P = cfg.protocol
     n = db.scalar("SELECT MAX(item) FROM items")
-    p = build_protocol(load_sequences(db), split_roles(n, P.cold_frac, P.val_cold_frac, cfg.seed), n, P.max_seq_len, P.segments)
+    p = make_protocol(db, cfg)
     verify(p)
     with db.tx():
         db.many("UPDATE items SET role=?, n_train=?, segment=? WHERE item=?",
@@ -116,7 +160,7 @@ def run(cfg, db, log, force=False):
     info = {"train_users": len(p.train), "val_instances": len(p.val), "test_instances": len(p.test), "segments": seg,
             "sparse_test_targets": sparse, "sparse_test_pct": round(100 * sparse / len(p.test), 1),
             "test_cold_items": int((p.role == 1).sum()), "val_cold_items": int((p.role == 2).sum()),
-            "natural_cold_items": int(((p.role[1:] == 0) & (items == COLD)).sum()), "thresholds": dict(P.segments),
+            "split": P.split, "natural_cold_items": int(((p.role[1:] == 0) & (items == COLD)).sum()), "thresholds": dict(P.segments),
             "val_cold_targets": int((vseg == COLD).sum()), "val_warm_targets": int((vseg != COLD).sum())}
     db.stage_finish(STAGE, h, time.time() - t0, info)
     log.info(f"train users={len(p.train):,} val={len(p.val):,} test={len(p.test):,} | cold items: test {info['test_cold_items']}, val {info['val_cold_items']}, "

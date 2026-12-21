@@ -7,7 +7,7 @@ import pytest
 import torch
 from afhe import config as C
 from afhe.metrics import macro_weights
-from afhe.s2_protocol import segment_ids
+from afhe.s2_protocol import build_temporal, segment_ids
 from afhe.s4_models import BIN_EDGES, Fuser, Graph, bin_of
 from afhe.s5_fuse import fold_data, item_folds
 from afhe.s8_stats import bh, boot_stat, holm, superiority
@@ -22,6 +22,18 @@ def test_segments_mass_mode():
 def test_segments_count_mode():
     seg = types.SimpleNamespace(mode="count", few_max=5, head_mass=0.25, mid_mass=0.25, tail_max=20, mid_max=100)
     assert segment_ids(np.array([0, 200, 100, 21, 20, 6, 5, 1]), seg).tolist() == [4, 0, 1, 1, 2, 2, 3, 3]
+
+
+def test_temporal_splits():
+    """S2 keeps targets of organic new items (zero training count); S3 drops every target whose item did not exist at the training cutoff."""
+    rows = np.array([(1, 1, 1), (1, 2, 2), (1, 3, 3), (1, 4, 7), (1, 5, 9), (2, 1, 1), (2, 2, 2), (2, 3, 4), (2, 4, 8), (2, 6, 10)], np.int64)
+    seg = types.SimpleNamespace(mode="count", few_max=1, tail_max=5, mid_max=10)
+    s2 = build_temporal(rows, 6, 50, seg, "s2", 0.5, 0.8)
+    assert [(u, h.tolist(), t) for u, h, t in s2.val] == [(1, [1, 2, 3], 4), (2, [1, 2], 3)]
+    assert [(u, h.tolist(), t) for u, h, t in s2.test] == [(1, [1, 2, 3, 4], 5), (2, [1, 2, 3, 4], 6)]
+    assert s2.counts.tolist() == [0, 2, 2, 1, 0, 0, 0] and (s2.segment[[4, 5, 6]] == 4).all()     # new items are Cold: no training interaction
+    s3 = build_temporal(rows, 6, 50, seg, "s3", 0.5, 0.8)
+    assert [(u, t) for u, _, t in s3.val] == [(2, 3)] and s3.test == []
 
 
 def test_multiplicity_corrections():
