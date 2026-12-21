@@ -1,11 +1,11 @@
 """STAGE 5b  STAGED TRAINING  (thesis 7.9, contribution I1)   used for every model with `train.scheme: staged` (family afhe, acc)
 Stage 1  experts S, Q, C and the prior b: trained on the base split, and once more for each of K item-blocked folds with ALL interactions of the fold's
          items removed (no positives, no graph edges, lambda = 0; the items stay in histories as content-only tokens), for the epoch count chosen on validation.
-Stage 2  the gate / calibration (`s4_models.Fuser`) is trained with a full-softmax cross-entropy on OUT-OF-FOLD scores: validation targets scored by the base
+Stage 2  the gate / calibration / prior weights (`s4_models.Fuser`) are trained with a full-softmax cross-entropy on OUT-OF-FOLD scores: validation targets scored by the base
          experts + pseudo-cold targets (training positives of fold f scored by the experts that never saw fold f). The reliability tables rho_k(count bin) come
          from the same scores. fuse.crossfit false = ablation G5: the gate sees in-sample scores of the final experts (training instances) instead.
 Stage 3  the operating point gamma* is chosen in stage 6 (`s6_eval`), on validation, against the strongest baseline (thesis 7.10)."""
-import dataclasses, time
+import dataclasses, time, types
 import numpy as np
 import torch
 import torch.nn.functional as F
@@ -50,22 +50,28 @@ def _batches(srcs, B, rng):
     return [out[i] for i in rng.permutation(len(out))]
 
 
-def _parts(net, chunk, data, dev):
+def _parts(net, chunk, data, dev, mask_frac=0.0):
+    """Frozen-expert outputs for one batch of gate targets. mask_frac > 0 masks that share of the items as cold (random input masking, ablation G6)."""
     users, hist = pad_batch(chunk, data.L, dev)
+    step = None
+    if mask_frac > 0:
+        cold = (torch.rand(data.p.n_items + 1, device=dev) < mask_frac).float()
+        cold[0] = 0
+        step = types.SimpleNamespace(cold=cold, edge_dropout=0.0, keep=None, p_delta=0.0)
     with torch.no_grad():
-        _, parts = net(users, hist, None)
+        _, parts = net(users, hist, None, step)
     tgt = torch.tensor([t for _, _, t in chunk], device=dev)
     seen = torch.zeros(len(chunk), data.p.n_items + 1, dtype=torch.bool, device=dev).scatter_(1, hist, True)[:, 1:]
     return parts, hist, tgt, seen
 
 
 @torch.no_grad()
-def fill_rho(fuser, srcs, data, dev, B, rng):
+def fill_rho(fuser, srcs, data, dev, B, rng, mask_frac=0.0):
     """Out-of-fold reliability of every expert per count bin: mean reciprocal rank of the target (thesis 7.7). Bins with < 5 targets use the global mean."""
     K = len(fuser.K)
     s, c = torch.zeros(len(BIN_EDGES) + 1, K, device=dev), torch.zeros(len(BIN_EDGES) + 1, K, device=dev)
     for net, chunk in _batches(srcs, B, rng):
-        parts, _, tgt, seen = _parts(net, chunk, data, dev)
+        parts, _, tgt, seen = _parts(net, chunk, data, dev, mask_frac)
         bn = bin_of(parts["cnt"][tgt])
         for j, k in enumerate(fuser.K):
             sk = parts["S"][j].masked_fill(seen, float("-inf"))
@@ -77,50 +83,77 @@ def fill_rho(fuser, srcs, data, dev, B, rng):
     fuser.rho.copy_(torch.where(c >= 5, s / c.clamp(min=1), glob.expand_as(s)))
 
 
-def _loss(fuser, net, chunk, data, dev, lam_h):
-    parts, hist, tgt, seen = _parts(net, chunk, data, dev)
+def _loss(fuser, net, chunk, data, dev, lam_h, mask_frac=0.0):
+    parts, hist, tgt, seen = _parts(net, chunk, data, dev, mask_frac)
     s0, x, g = fuser(parts, hist)
     loss = F.cross_entropy((s0 + fuser.gamma * x).masked_fill(seen, float("-inf")), tgt - 1)
     return loss + lam_h * (g * torch.log(g + 1e-9)).sum(-1).mean() if lam_h > 0 and g is not None else loss
 
 
-def train_fuser(cfg, data, srcs, dev, seed, log):
-    """Stage 2. srcs = [(frozen expert net, [(user, history, target)])]. A share `fuse.holdout` of every source is held out for early stopping."""
+def _fit_gate(cfg, data, train, held, dev, seed, epochs, patience, log):
+    """Train a fresh Fuser on `train` for at most `epochs` epochs. Its reliability tables come from `train` only. With `held` and a patience the best epoch on the
+    held-out targets is restored. -> (fuser, [held-out cross-entropy after every epoch])."""
     f, rng = cfg.fuse, np.random.default_rng(seed)
     torch.manual_seed(seed)
     fuser = Fuser(cfg, data).to(dev)
-    tr, ho = [], []
-    for net, ex in srcs:
-        net.eval()
-        perm, k = rng.permutation(len(ex)), int(len(ex) * f.holdout)
-        ho.append((net, [ex[i] for i in perm[:k]]))
-        tr.append((net, [ex[i] for i in perm[k:]]))
-    fill_rho(fuser, tr, data, dev, f.batch_users, rng)
+    fill_rho(fuser, train, data, dev, f.batch_users, rng, f.mask_frac)
     params = [q for q in fuser.parameters() if q.requires_grad]
     if cfg.model.gate == "rrf" or not params:
-        return fuser
-    opt, lam_h, bad = torch.optim.Adam(params, lr=f.lr), cfg.train.lambda_entropy, 0
+        return fuser.eval(), []
+    opt, lam_h, bad, curve = torch.optim.Adam(params, lr=f.lr), cfg.train.lambda_entropy, 0, []
     best = (float("inf"), {k: v.detach().clone() for k, v in fuser.state_dict().items()})
-    for ep in range(1, f.epochs + 1):
+    for ep in range(1, epochs + 1):
         fuser.train()
-        for net, chunk in bar(_batches(tr, f.batch_users, rng), desc=f"gate epoch {ep}/{f.epochs}", unit="batch", leave=False):
+        for net, chunk in bar(_batches(train, f.batch_users, rng), desc=f"gate epoch {ep}/{epochs}", unit="batch", leave=False):
             opt.zero_grad()
-            _loss(fuser, net, chunk, data, dev, lam_h).backward()
+            _loss(fuser, net, chunk, data, dev, lam_h, f.mask_frac).backward()
             torch.nn.utils.clip_grad_norm_(params, cfg.train.clip)
             opt.step()
         fuser.eval()
         with torch.no_grad():
-            val = float(np.mean([float(_loss(fuser, net, chunk, data, dev, 0.0)) for net, chunk in _batches(ho, f.batch_users, rng) if len(chunk)] or [0.0]))
-        if val < best[0]:
-            best, bad = (val, {k: v.detach().clone() for k, v in fuser.state_dict().items()}), 0
-        else:
-            bad += 1
+            losses = [float(_loss(fuser, net, chunk, data, dev, 0.0)) for net, chunk in _batches(held, f.batch_users, rng) if len(chunk)]
+        curve.append(float(np.mean(losses)) if losses else 0.0)
+        if patience and held:
+            best, bad = ((curve[-1], {k: v.detach().clone() for k, v in fuser.state_dict().items()}), 0) if curve[-1] < best[0] else (best, bad + 1)
+            if bad >= patience:
+                break
+    if patience and held:
+        fuser.load_state_dict(best[1])
+    return fuser.eval(), curve
+
+
+def _by_user(srcs, k, K, seed):
+    """Split the gate targets into (train, held-out) for inner fold k of K; all targets of one user stay together."""
+    part = lambda ex, keep: [e for e in ex if ((e[0] * 2654435761 + seed) % K == k) == keep]
+    return [(net, part(ex, False)) for net, ex in srcs], [(net, part(ex, True)) for net, ex in srcs]
+
+
+def train_fuser(cfg, data, srcs, dev, seed, log):
+    """Stage 2. srcs = [(frozen expert net, [(user, history, target)])].
+    fuse.inner_folds >= 2 (thesis 7.9): an inner K-fold over the gate targets, split by user, picks the number of epochs with the lowest mean held-out cross-entropy;
+    the final gate is then trained on all targets for that many epochs. Otherwise a share `fuse.holdout` is held out for early stopping."""
+    f, rng = cfg.fuse, np.random.default_rng(seed)
+    for net, _ in srcs:
+        net.eval()
+    if f.inner_folds >= 2 and cfg.model.gate != "rrf":
+        curves = []
+        for k in range(f.inner_folds):
+            train, held = _by_user(srcs, k, f.inner_folds, seed)
+            curves.append(_fit_gate(cfg, data, train, held, dev, seed + k, f.epochs, None, log)[1])
+        mean = np.mean(curves, 0)
+        epochs = int(np.argmin(mean)) + 1
         if log:
-            log.info(f"gate epoch {ep}/{f.epochs}: held-out cross-entropy {val:.4f}")
-        if bad >= f.patience:
-            break
-    fuser.load_state_dict(best[1])
-    return fuser.eval()
+            log.info(f"gate: inner {f.inner_folds}-fold cross-validation picks {epochs} of {f.epochs} epochs (held-out cross-entropy {mean[epochs - 1]:.4f})")
+        return _fit_gate(cfg, data, srcs, [], dev, seed, epochs, None, log)[0]
+    tr, ho = [], []
+    for net, ex in srcs:
+        perm, k = rng.permutation(len(ex)), int(len(ex) * f.holdout)
+        ho.append((net, [ex[i] for i in perm[:k]]))
+        tr.append((net, [ex[i] for i in perm[k:]]))
+    fuser, curve = _fit_gate(cfg, data, tr, ho, dev, seed, f.epochs, f.patience, log)
+    if log and curve:
+        log.info(f"gate: held-out cross-entropy {min(curve):.4f} after {len(curve)} epochs")
+    return fuser
 
 
 def fit_staged(cfg, data, dev, seed, log=None, desc="", db=None, key=None):

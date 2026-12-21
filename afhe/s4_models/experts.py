@@ -29,12 +29,14 @@ class ExpertNet(EvidenceTables):
         with torch.no_grad():
             self.id.weight[0].zero_()
         self.kap = nn.Parameter(torch.tensor([math.log(math.expm1(m.kappa0)), 0.0]))   # kappa_i = softplus(a + b q_i)
+        self.kappa_text, self.cold_history = m.kappa_text, m.cold_history              # R3: one kappa for all items | R5: treatment of cold items inside histories
+        self.unk = nn.Parameter(torch.randn(d) * 0.1) if m.cold_history == "unknown" else None
         self.sem = nn.Sequential(nn.Linear(m.d_t, d), nn.ReLU(), nn.Linear(d, m.d_t)) if SEMANTIC in K else None   # light encoder of the history text
         self.enc = ENCODERS[m.encoder](d, m[m.encoder], m.dropout, data.L) if SEQUENTIAL in K else None
         edges = np.concatenate([np.stack([np.full(len(tr), u), tr], 1) for u, tr in p.train]).astype(np.int64)
         self.graph = Graph(p.n_users, n, d, m.gcn_layers, edges, content_init=True) if COLLABORATIVE in K else None
         self.logtau = nn.Parameter(torch.full((len(K),), math.log(10.0)))
-        self.prior = Prior(m.d_t, float(np.log1p(p.counts.max()))) if m.prior else None
+        self.prior = Prior(m.d_t, float(np.log1p(p.counts.max())), content=m.prior_content) if m.prior else None
 
     def _seq(self, q, E, cand, j):
         """Sequential-expert score: dot product with no unit-norm constraint (the item-vector norm can carry popularity, thesis 7.5) or cosine (AO19)."""
@@ -47,9 +49,18 @@ class ExpertNet(EvidenceTables):
         mu, delta = self.mu(th), self.id.weight
         if step is not None and getattr(step, "p_delta", 0) > 0:
             delta = delta * (torch.rand(len(delta), 1, device=delta.device) >= step.p_delta).float()
-        lam = n / (n + F.softplus(self.kap[0] + self.kap[1] * self.q)) if self.repr == "shrinkage" else (n > 0).float()
+        lam = n / (n + F.softplus(self.kap[0] + (self.kap[1] * self.q if self.kappa_text else 0.0))) if self.repr == "shrinkage" else (n > 0).float()
         e = lam[:, None] * delta if self.repr == "id" else torch.where(lam[:, None] > 0, delta, mu) if self.repr == "hard" else mu + lam[:, None] * delta
         return e, lam, mu
+
+    def _history_vectors(self, e, n, hist, pad):
+        """Input of the sequence encoder (R5): a cold item inside a history is its content embedding (default: e = mu because lambda = 0), a zero vector, or one learned token."""
+        x, warm = e[hist], (n[hist] > 0).unsqueeze(-1)
+        if self.cold_history == "drop":
+            x = x * warm
+        elif self.cold_history == "unknown":
+            x = torch.where(warm, x, self.unk.expand_as(x))
+        return x * (~pad).unsqueeze(-1)
 
     def forward(self, users, hist, cand=None, step=None):
         """Experts S, Q, C (thesis 7.5) on the shrinkage item representation. Returns the equal-weight mean of the standardised expert scores (stage-1 model
@@ -66,7 +77,7 @@ class ExpertNet(EvidenceTables):
                 ps = F.normalize(self.sem((th[hist] * m).sum(1) / m.sum(1).clamp(min=1)), dim=-1)
                 S.append(self.logtau[j].exp() * dot_scores(ps, F.normalize(th, dim=-1), cand))
             elif k == SEQUENTIAL:
-                hu = self.enc(e[hist] * (~pad).unsqueeze(-1), pad)
+                hu = self.enc(self._history_vectors(e, n, hist, pad), pad)
                 S.append(self._seq(hu, e, cand, j))
             else:
                 gu, gi = self.graph.embeddings(step.edge_dropout if step is not None else 0.0, e, None if step is None else step.keep)

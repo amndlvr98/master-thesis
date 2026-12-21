@@ -1,4 +1,5 @@
 """STAGE 4  MODELS  -  stage 2 of thesis 7.9: gate / calibration (Fuser), the staged model at inference (Fused), baseline views (Adjust)."""
+import math
 import numpy as np
 import torch
 import torch.nn as nn
@@ -62,9 +63,15 @@ class Fuser(nn.Module):
         if din:
             self.mlp = nn.Sequential(nn.Linear(din, m.gate_hidden), nn.ReLU(), nn.Linear(m.gate_hidden, 1 if m.gate == "stack" else K))
         self.wpi, self.wpu = nn.Linear(m.d_t, psi), nn.Linear(m.d_t, psi)
+        self.state_summary = f.user_summary == "state"
+        self.wps = nn.Linear(m.d_f, psi)                                  # psi_u = W h_u from the sequence state (thesis 7.8); wpu = from the history text (fuse.user_summary: text)
         self.glog, self.rule = nn.Parameter(torch.zeros(K)), nn.Parameter(torch.tensor([1.0, 0.5]))
         self.cal = nn.Linear(dr, 2 * K)
         nn.init.zeros_(self.cal.weight)
+        self.train_prior = f.train_prior
+        self.pw, self.pv = nn.Parameter(torch.tensor(math.log(math.expm1(1.0)))), nn.Linear(dr, 1)   # prior weights (thesis 7.9): b' = softplus(pw) b + v.r, identity at the start
+        nn.init.zeros_(self.pv.weight)
+        nn.init.zeros_(self.pv.bias)
         with torch.no_grad():
             self.cal.bias.copy_(torch.cat([torch.full((K,), 0.5413), torch.zeros(K)]))   # softplus(0.5413) = 1: start from the identity
         self.rho = nn.Parameter(torch.zeros(len(BIN_EDGES) + 1, K), requires_grad=False)       # filled from out-of-fold scores before the gate is trained
@@ -98,7 +105,7 @@ class Fuser(nn.Module):
         else:
             if self.mode in ("content", "count", "user"):
                 m_ = (hist > 0).float().unsqueeze(-1)
-                pu = self.wpu((self.Tw[hist] * m_).sum(1) / m_.sum(1).clamp(min=1))
+                pu = self.wps(parts["hu"]) if self.state_summary and parts.get("hu") is not None else self.wpu((self.Tw[hist] * m_).sum(1) / m_.sum(1).clamp(min=1))
                 if self.mode == "user":
                     logit = self.mlp(torch.cat([pu, nu[:, :1], Lu[:, :1]], -1)).unsqueeze(1)
                 else:
@@ -120,6 +127,8 @@ class Fuser(nn.Module):
             s0 = (g * Sc).sum(-1)
         b = parts["b"]
         x = it(F.pad(F.log_softmax(b[1:], 0), (1, 0))) if b is not None else torch.zeros_like(s0)
+        if b is not None and self.train_prior:
+            x = F.softplus(self.pw) * x + self.pv(r).squeeze(-1)
         return s0, x, g
 
 

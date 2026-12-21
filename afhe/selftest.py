@@ -51,7 +51,8 @@ def check(db, cfg):
 VARIANTS = ["popularity", "knn", "prior", "gru4rec", "sasrec", "sasrec_text", "lightgcn", "content_only", "concat_fusion", "f2_additive", "f4_concat_avail", "proto",
             "afhe", "g1_unmasked", "g2_count_gate", "g3_rule_gate", "g4_fixed_weights", "g5_insample_gate", "f6_user_gate", "f13_stacking", "f14_rrf", "r1_id_only",
             "r2_hard_switch", "e1_no_semantic", "e3_no_graph", "e4_no_prior", "e5_standard_graph", "afhe_acc", "acc_no_text", "acc_equal_gate", "ao8_global_weights",
-            "ao14_staged", "ao19_cosine", "ao20_free_bias", "ao20_count_prior"]
+            "ao14_staged", "ao19_cosine", "ao20_free_bias", "ao20_count_prior", "r3_fixed_kappa", "r5_cold_drop", "r5_cold_unknown", "pr2_prior_no_content",
+            "g6_random_mask", "g11_text_summary", "l1_sasrec_logq"]
 
 
 def models(db, cfg, sets):
@@ -82,7 +83,7 @@ def models(db, cfg, sets):
     db.commit()
     assert db.scalar("SELECT COUNT(*) FROM ckpt") == 0
     for r in rows:
-        print(f"  {r['variant']:17s} params {r['n_params']:>7,}  best epoch {r['best_epoch']}  val NDCG@10 warm {r['val_warm']:.4f} cold {r['val_cold']:.4f}")
+        print(f"  {r['variant']:17s} params {r['n_params']:>7,}  best epoch {r['best_epoch']}  val NDCG@{cfg.train.select_k} warm {r['val_warm']:.4f} cold {r['val_cold']:.4f}")
     print(f"  models trained and restored in {time.time() - t0:.0f}s")
 
 

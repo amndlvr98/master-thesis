@@ -18,10 +18,10 @@ from .s4_models import build_model
 
 HP_SECTION = {"lr": "train", "weight_decay": "train", "p_cold": "train", "edge_dropout": "train", "lambda_aux": "train",
               "lambda_entropy": "train", "loss": "train", "dropout": "model", "d_f": "model", "weight_floor": "model", "p_delta": "train", "distill": "train"}
-APPLIES = {"seq": {"lr", "weight_decay", "dropout", "d_f", "loss"}, "lightgcn": {"lr", "weight_decay", "d_f", "edge_dropout", "loss"},
+APPLIES = {"seq": {"lr", "weight_decay", "dropout", "d_f"}, "lightgcn": {"lr", "weight_decay", "d_f", "edge_dropout"},
            "concat": {"lr", "weight_decay", "dropout", "d_f", "edge_dropout", "p_cold"}, "proto": set(HP_SECTION) - {"loss", "p_delta", "distill"},
            "afhe": {"lr", "weight_decay", "dropout", "d_f", "p_delta", "distill", "weight_floor", "lambda_entropy"},
-           "acc": {"lr", "weight_decay", "dropout", "d_f", "edge_dropout", "lambda_aux", "weight_floor", "loss"}, "popularity": set(), "knn": set(), "prior": set()}
+           "acc": {"lr", "weight_decay", "dropout", "d_f", "edge_dropout", "lambda_aux", "weight_floor"}, "popularity": set(), "knn": set(), "prior": set()}
 NO_TRAIN = ("popularity", "knn")            # no parameters: one run (seed 0)
 NO_TUNE = NO_TRAIN + ("prior",)             # no hyper-parameters worth tuning
 COLD_AWARE = ("afhe", "proto", "concat")  # families designed for cold start: tuned on warm + cold validation; all others on warm validation only
@@ -80,6 +80,11 @@ class Negatives:
         warm = p.counts > 0
         self.uni, self.mix, self.rng = np.where(warm)[0], mix, np.random.default_rng(seed)
         self.pools = [x for x in (np.where((p.segment == k) & warm)[0] for k in WARM_IDS) if len(x)]
+        q = np.zeros(p.n_items + 1)                                     # sampling probability of every item (for the logQ correction of ablation L1)
+        q[self.uni] += mix / len(self.uni)
+        for pool in self.pools:
+            q[pool] += (1 - mix) / len(self.pools) / len(pool)
+        self.log_q = np.log(np.maximum(q, 1e-12)).astype(np.float32)
 
     def sample(self, pos, n):
         B, r = len(pos), self.rng
@@ -124,10 +129,10 @@ def _expert_loss(model, parts, cfg, target, mask, sup):
 
 
 def _val(model, data, cfg, dev):
-    """Warm / cold validation NDCG@10 by full ranking (cold = target without training interactions)."""
-    v = data.p.val
+    """Warm / cold validation NDCG@train.select_k by full ranking (cold = target without training interactions)."""
+    v, k = data.p.val, cfg.train.select_k
     r, cold = rank_instances(model, v, data, dev, cfg.eval.batch_users), data.p.segment[[t for _, _, t in v]] == COLD
-    f = lambda x: summarize(x, [10])["ndcg@10"] if len(x) else 0.0
+    f = lambda x: summarize(x, [k])[f"ndcg@{k}"] if len(x) else 0.0
     return {"warm": f(r[~cold]), "cold": f(r[cold])}
 
 
@@ -156,7 +161,7 @@ def fit(cfg, data, dev, seed, log=None, desc="", db=None, key=None, epochs=None,
     if not params:  # popularity
         v = _val(model, data, cfg, dev)
         return model, {**info, "val_warm": v["warm"], "val_cold": v["cold"], "seconds": time.time() - t0}
-    opt = torch.optim.Adam(params, lr=t.lr, weight_decay=t.weight_decay)
+    opt = torch.optim.AdamW(params, lr=t.lr, weight_decay=t.weight_decay)
     inst, neg, N, sim = Instances(data.p, data.L), Negatives(data.p, t.neg_uniform_mix, seed), data.p.n_items, cfg.family in COLD_AWARE
     best, bad, start, spent = {"warm": -1.0, "cold": 0.0, "state": None}, 0, 1, 0.0
     full = t.loss == "full" or getattr(model, "staged", False)        # experts of the staged scheme always use the full softmax
@@ -193,6 +198,8 @@ def fit(cfg, data, dev, seed, log=None, desc="", db=None, key=None, epochs=None,
             else:
                 cand = torch.cat([pos[:, None], torch.from_numpy(neg.sample(inst.y[idx], t.n_neg)).to(dev)], 1)
                 score, parts = model(users, hist, cand, step)
+                if t.logq:                                                           # sampled softmax with logQ correction: a negative is sampled with probability q
+                    score = torch.cat([score[:, :1], score[:, 1:] - torch.from_numpy(neg.log_q).to(dev)[cand[:, 1:]]], 1)
                 loss = _loss(score, parts, cfg, torch.zeros(len(idx), dtype=torch.long, device=dev), None)
             (loss / cfg.compute.accum_steps).backward()
             if (si + 1) % cfg.compute.accum_steps == 0 or s + t.batch_size >= len(order):
@@ -206,7 +213,7 @@ def fit(cfg, data, dev, seed, log=None, desc="", db=None, key=None, epochs=None,
         info["history"].append({"epoch": ep, "loss": tot / nb, "warm": v["warm"], "cold": v["cold"], "sec": time.time() - e0})
         if log:
             el = spent + time.time() - t0
-            log.info(f"epoch {ep:2d}/{E} loss {tot / nb:.4f} | val NDCG@10 warm {v['warm']:.4f} cold {v['cold']:.4f} | {time.time() - e0:.0f}s, "
+            log.info(f"epoch {ep:2d}/{E} loss {tot / nb:.4f} | val NDCG@{t.select_k} warm {v['warm']:.4f} cold {v['cold']:.4f} | {time.time() - e0:.0f}s, "
                      f"elapsed {fmt_time(el)}, at most {fmt_time(el / ep * (E - ep))} left")
         if not validate or v["warm"] > best["warm"]:
             best, bad, info["best_epoch"] = {**v, "state": _params(model)}, 0, ep

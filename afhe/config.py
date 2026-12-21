@@ -123,6 +123,8 @@ def validate(cfg):
     assert 0 in cfg.eval.gammas, "eval.gammas must contain 0 (the unaugmented model)"
     for v, names in cfg.eval.adjust.items():
         assert v in ("p", "c", "b"), f"eval.adjust.{v}: views are p, c, b"
+    assert m.cold_history in ("content", "drop", "unknown") and cfg.fuse.user_summary in ("state", "text"), "model.cold_history / fuse.user_summary invalid"
+    assert t.select_k >= 1 and not (t.logq and t.loss != "sampled"), "train.select_k >= 1; train.logq needs train.loss: sampled"
     assert m.d_t >= 1 and 0 < m.message_frac < 1 and m.kappa0 > 0, "model.d_t >= 1, 0 < message_frac < 1, kappa0 > 0"
     assert t.loss in ("sampled", "full"), f"train.loss={t.loss!r}"
     assert m.fusion in ("score", "representation"), f"model.fusion={m.fusion!r}"
