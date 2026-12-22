@@ -1,6 +1,6 @@
 """SQLite store: the single home of config snapshots, logs, data, runs, metrics and models (standard library only).
 The schema is versioned: MIGRATIONS[i] is applied once; later stages append their tables as new migrations."""
-import hashlib, io, json, os, sqlite3, time
+import hashlib, io, json, os, sqlite3, threading, time
 from contextlib import contextmanager
 import numpy as np
 
@@ -76,8 +76,12 @@ class Db:
         self.path = path
         self.con = sqlite3.connect(path, timeout=60)  # worker processes share the file
         self.con.row_factory = sqlite3.Row
+        self.con.execute("PRAGMA busy_timeout=60000")
         self.con.execute("PRAGMA journal_mode=WAL")
-        self.con.execute("PRAGMA synchronous=NORMAL")
+        # FULL makes committed transactions durable across abrupt VM/process loss.
+        # WAL is safe for concurrent readers/writers on local filesystems.
+        self.con.execute("PRAGMA synchronous=FULL")
+        self.con.execute("PRAGMA wal_autocheckpoint=1000")
         for v in range(self.con.execute("PRAGMA user_version").fetchone()[0], len(MIGRATIONS)):
             self.con.executescript(MIGRATIONS[v])
             self.con.execute(f"PRAGMA user_version={v + 1}")
@@ -111,8 +115,68 @@ class Db:
             self.con.rollback()
             raise
 
-    def close(self):
-        self.con.close()
+    def backup_to(self, directory, keep=8):
+        """Create an atomic, integrity-checked SQLite snapshot in directory.
+
+        Uses SQLite's online backup API (not a raw copy of the live DB/WAL files),
+        so committed data is captured consistently while workers are writing.
+        """
+        os.makedirs(directory, exist_ok=True)
+        stamp = time.strftime("%Y%m%d_%H%M%S") + f"_{time.time_ns() % 1_000_000_000:09d}"
+        target = os.path.join(directory, f"afhe_{stamp}.db")
+        temp = target + ".tmp"
+        src = sqlite3.connect(self.path, timeout=60)
+        dst = sqlite3.connect(temp, timeout=60)
+        try:
+            src.execute("PRAGMA busy_timeout=60000")
+            src.backup(dst, pages=256, sleep=0.05)
+            result = dst.execute("PRAGMA integrity_check").fetchone()[0]
+            if result != "ok":
+                raise sqlite3.DatabaseError(f"backup integrity_check failed: {result}")
+        finally:
+            dst.close()
+            src.close()
+        os.replace(temp, target)
+        snapshots = sorted(
+            os.path.join(directory, name) for name in os.listdir(directory)
+            if name.startswith("afhe_") and name.endswith(".db")
+        )
+        for old in snapshots[:-max(1, int(keep))]:
+            try:
+                os.remove(old)
+            except OSError:
+                pass
+        return target
+
+    def start_auto_backup(self, directory, interval=120, keep=8):
+        """Take an immediate snapshot, then snapshot every interval seconds."""
+        self.backup_to(directory, keep=keep)
+        self._backup_directory, self._backup_keep = directory, keep
+        self._backup_stop = threading.Event()
+
+        def worker():
+            while not self._backup_stop.wait(max(15, float(interval))):
+                try:
+                    path = self.backup_to(directory, keep=keep)
+                    print(f"[afhe] verified database backup: {path}", flush=True)
+                except Exception as exc:
+                    print(f"[afhe] WARNING: automatic database backup failed: {exc}", flush=True)
+
+        self._backup_thread = threading.Thread(target=worker, name="afhe-db-backup", daemon=True)
+        self._backup_thread.start()
+        print(f"[afhe] automatic SQLite backups every {interval:g}s -> {directory}", flush=True)
+
+    def stop_auto_backup(self, final=True):
+        """Stop the backup worker and optionally write one final verified snapshot."""
+        stop = getattr(self, "_backup_stop", None)
+        thread = getattr(self, "_backup_thread", None)
+        if stop is not None:
+            stop.set()
+        if thread is not None:
+            thread.join()
+        if final and getattr(self, "_backup_stop", None) is not None:
+            path = self.backup_to(self._backup_directory, keep=self._backup_keep)
+            print(f"[afhe] final verified database backup: {path}", flush=True)
 
     # ---- config snapshots
     def save_config(self, cfg):
