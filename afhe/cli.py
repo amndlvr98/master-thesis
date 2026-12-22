@@ -9,6 +9,7 @@ STAGES = {"data": s1_data, "protocol": s2_protocol, "embed": s3_embed}
 COMMANDS = {"data": "stage 1: raw reviews -> filtered interactions, items, item text", "protocol": "stage 2: split, cold items, segments",
             "embed": "stage 3: frozen text embeddings", "prepare": "stages 1-3", "tune": "stage 5: equal-budget hyper-parameter search (validation)",
             "train": "stage 5: final runs (variants x seeds), weights stored in the database", "eval": "stage 6: full-ranking evaluation of all final runs",
+            "diagnose": "diagnostic phase D0-D8 (thesis 9.2): implementation and protocol checks from the database",
             "analyze": "stage 7: gate analysis + efficiency", "stats": "stage 8: endpoints P1-P4, accuracy endpoints, hypotheses H1-H7",
             "report": "stage 9: results report in the browser (from the database)", "fit": "(internal) one training job in its own process", "status": "what is done / stale",
             "config": "show the resolved configuration", "doctor": "check the environment", "selftest": "end-to-end check on synthetic data"}
@@ -162,6 +163,15 @@ def main(argv=None):
             return s5_train.run_job(cfg, db, Logger(db, f"fit {cfg.variant}"), load_data(db, cfg), json.loads(args.job))
         if args.cmd in ("tune", "train"):
             return cmd_models(args, cfg, db)
+        if args.cmd == "diagnose":
+            from . import diagnose
+            log = Logger(db, "diagnose")
+            try:
+                diagnose.run(cfg, db, log, args.force)
+            except (AssertionError, FileNotFoundError, KeyError) as e:
+                log.error(str(e))
+                sys.exit(1)
+            return
         if args.cmd in ("eval", "analyze", "stats"):
             from . import s6_eval, s7_analyze, s8_stats
             log = Logger(db, args.cmd)

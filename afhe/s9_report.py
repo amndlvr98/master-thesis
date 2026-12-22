@@ -15,7 +15,7 @@ from .config import flat
 
 SEG = ("head", "mid", "tail", "few", "cold")
 BASELINES = ("popularity", "knn", "prior", "gru4rec", "gru4rec_text", "sasrec", "sasrec_text", "lightgcn", "content_only", "concat_fusion", "f2_additive", "f4_concat_avail", "proto")
-NAV = (("summary", "Summary"), ("pipeline", "Pipeline"), ("data", "Data"), ("results", "Results"), ("evidence", "Evidence"), ("ablations", "Ablations"), ("operating", "Operating point"),
+NAV = (("summary", "Summary"), ("pipeline", "Pipeline"), ("data", "Data"), ("results", "Results"), ("evidence", "Evidence"), ("ablations", "Ablations"), ("operating", "Operating point"), ("diagnostics", "Diagnostics"),
        ("gate", "Gate"), ("training", "Training"), ("efficiency", "Efficiency"), ("models", "Models"), ("logs", "Logs"), ("config", "Configuration"))
 CSS = """
 :root{--ground:#F4F6F8;--ink:#17212B;--slate:#5C6B7A;--line:#D5DCE3;--pos:#1F6FB5;--neg:#C4571A;--head:"Bahnschrift","DIN Alternate","Avenir Next","Segoe UI",system-ui,sans-serif;--body:"Segoe UI",system-ui,-apple-system,sans-serif}
@@ -59,8 +59,8 @@ class H(str):
 def verdict(v):
     if not v:
         return ""
-    good = v in ("superior", "non-inferior", "supported", "better", "negative correlation", "met")
-    bad = v in ("not supported", "worse", "not met")
+    good = v in ("superior", "non-inferior", "supported", "better", "negative correlation", "met", "pass", "graph helps")
+    bad = v in ("not supported", "worse", "not met", "FAIL", "graph hurts")
     return H(f'<span class="{"pos" if good else "neg" if bad else "mute"}">{esc(v)}</span>')
 
 
@@ -339,6 +339,9 @@ class Report:
         c.append(("Equal tuning budget for every tuned model", "met" if t and len({x["n"] for x in t}) == 1 else "not met", ", ".join(f'{x["variant"]}:{x["n"]}' for x in t[:6])))
         k = self.q("SELECT variant, COUNT(*) n FROM runs WHERE kind='final' AND data_id=? AND variant NOT IN ('popularity', 'knn') GROUP BY variant", (self.data_id,))
         c.append(("Same number of seeds for every model", "met" if k and len({x["n"] for x in k}) == 1 else "not met", f'{k[0]["n"]} seeds' if k else ""))
+        diag = {r["step"] for r in self.q("SELECT step FROM diagnostics WHERE data_id=? AND status='FAIL'", (self.data_id,))}
+        ran = self.q("SELECT COUNT(*) n FROM diagnostics WHERE data_id=?", (self.data_id,))[0]["n"]
+        c.append(("Diagnostic phase D0-D3 passed before any new claim", "met" if ran and not diag & {"D0", "D1", "D2", "D3"} else "not met", f"failed: {', '.join(sorted(diag))}" if diag else ("run python -m afhe diagnose" if not ran else "")))
         family = (self.cfg.get("analysis") or {}).get("fusion_family", [])
         sizes = {x["variant"]: x["n"] for x in self.q("SELECT variant, AVG(n_params) n FROM runs WHERE kind='final' AND data_id=? GROUP BY variant", (self.data_id,)) if x["variant"] in family}
         if len(sizes) > 1:
@@ -558,6 +561,16 @@ class Report:
         body = [[v, len(values.get((v, "all"), [])), cell(values.get((v, "all"))), cell(values.get((v, "sparse")))] for v in models]
         return "<h3>Seed variation</h3>" + self.table("Seeds", ["Model", "Final runs", "NDCG@10 (mean +- sd)", "Sparse Recall@50 (mean +- sd)"], body) if body else ""
 
+    def diagnostics(self):
+        out = ["<h2 id=diagnostics>Diagnostic phase</h2>"]
+        rows = self.q("SELECT step, item, value, status, detail FROM diagnostics WHERE data_id=? ORDER BY step, rowid", (self.data_id,))
+        if not rows:
+            return "".join(out) + "<p>No diagnostics yet. Run <code>python -m afhe diagnose</code> after train and eval.</p>"
+        out.append("<p class=sub>Implementation and protocol checks of thesis 9.2. A new claim is made only when D0-D3 pass; a FAIL there is an implementation fault, not a research result. "
+                   "D5 fixes the margin, D7 the number of users, D8 explains where the graph expert helps or hurts.</p>")
+        out.append(self.table("Diagnostics", ["Check", "Item", "Value", "Status", "Detail"], [[r["step"], r["item"], f4(r["value"]), verdict(r["status"]), r["detail"]] for r in rows], text=True))
+        return "".join(out)
+
     def gate(self):
         out = ["<h2 id=gate>Gate</h2>"]
         rows = self.q("SELECT r.variant, g.grp, g.key, AVG(g.g_l) l, AVG(g.g_m) m, AVG(g.g_g) g, AVG(g.var_l) vl, AVG(g.entropy) h, MIN(g.rowid) o FROM gate g JOIN runs r ON r.id = g.run_id "
@@ -645,7 +658,7 @@ class Report:
 
     # ------------------------------------------------------------------ page
     def page(self):
-        parts = [self.summary(), self.pipeline(), self.data_section(), self.results(), self.evidence(), self.ablations(), self.operating(), self.gate(), self.training(), self.efficiency(), self.models(), self.logs(), self.config()]
+        parts = [self.summary(), self.pipeline(), self.data_section(), self.results(), self.evidence(), self.ablations(), self.operating(), self.diagnostics(), self.gate(), self.training(), self.efficiency(), self.models(), self.logs(), self.config()]
         parts[0] = '<section id="summary">' + parts[0] + "</section>"
         stages = "".join(f'<div><span>{s}</span><span>{(self.db.stage_get(s) or {"status": "-"})["status"]}</span></div>' for s in STAGE_ORDER)
         nav = "".join(f'<a href="#{a}">{b}</a>' for a, b in NAV)

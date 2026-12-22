@@ -225,6 +225,17 @@ analysis:
   acc_ablations: [acc_no_text, acc_no_graph, acc_equal_gate, ao8_global_weights, ao14_staged, ao19_cosine, ao20_free_bias, ao20_count_prior]                                          # compared with afhe_acc
 
 # ------------------------------------------------------------------------------------------------------
+# DIAGNOSTIC PHASE  D0-D8   (thesis 9.2)     python -m afhe diagnose      (after train + eval; the new claims are made only when D0-D3 pass)
+# ------------------------------------------------------------------------------------------------------
+diagnostics:
+  published: null         # D0: published NDCG@10 per model on data set R, from >= 2 independent papers, e.g. {sasrec: [0.0, 0.0], gru4rec: [0.0, 0.0]}; filled by you from the papers
+  learned: [gru4rec, gru4rec_text, sasrec, sasrec_text, lightgcn, content_only, concat_fusion, afhe, afhe_acc]   # D1: must reach popularity on validation NDCG@10
+  graph_models: [afhe, e5_standard_graph]                 # D2: models whose graph expert is probed (supervised positives with the edge visible vs removed)
+  noise_models: [popularity, sasrec, content_only, concat_fusion]   # D5: seed noise floor
+  power_pair: [concat_fusion, sasrec_text]                # D7: two strong models whose paired differences set the variance of the non-inferiority test
+  graph_pairs: [[concat_fusion, f1_concat_no_graph], [afhe, e3_no_graph]]   # D8: the same model with and without the graph expert
+
+# ------------------------------------------------------------------------------------------------------
 # STAGE 8  stats     (thesis 7.15)          python -m afhe stats
 #   P1 Sparse Recall@50 and P2 Cold Recall@20 (cold-only pool): superiority of afhe at gamma* over the strongest baseline incl. its +P/+C/+B views; P4 routing regret of the
 #   learned gate vs the count-rule gate; Holm over P1, P2, P4. P3: overall and warm-macro NDCG@10 non-inferiority (intersection-union, margin delta_rel).
