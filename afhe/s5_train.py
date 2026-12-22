@@ -177,6 +177,10 @@ def fit(cfg, data, dev, seed, log=None, desc="", db=None, key=None, epochs=None,
         opt.zero_grad()
         # leak-free edge split (thesis 7.5): in every epoch a random message set builds the graph, the remaining edges supervise the collaborative expert
         keep = torch.rand(len(model.graph.eu), device=dev) < cfg.model.message_frac if getattr(model, "leakfree", False) else None
+        stage_label = log.stage if log is not None else "train"
+        pb = bar(total=-(-len(order) // t.batch_size),
+                 desc=f"{time.strftime('%H:%M:%S')} [{stage_label}] {desc} epoch {ep}/{E}",
+                 unit="batch", leave=False)
         for si, s in enumerate(range(0, len(order), t.batch_size)):
             idx = order[s:s + t.batch_size]
             users, hist, pos = inst.batch(idx, dev)
@@ -199,6 +203,9 @@ def fit(cfg, data, dev, seed, log=None, desc="", db=None, key=None, epochs=None,
                 opt.step()
                 opt.zero_grad()
             tot, nb = tot + float(loss.item()), nb + 1
+            pb.update(1)
+            pb.set_postfix(loss=f"{tot / nb:.4f}")
+        pb.close()
         epoch_sec = time.time() - e0
         v = _val(model, data, cfg, dev) if validate else {"warm": 0.0, "cold": 0.0}
         info["history"].append({"epoch": ep, "loss": tot / nb, "warm": v["warm"], "cold": v["cold"], "sec": epoch_sec})
