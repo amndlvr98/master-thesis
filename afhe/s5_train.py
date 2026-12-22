@@ -4,7 +4,7 @@ plus, for AFHE, auxiliary branch losses (lambda_aux) and a gate-entropy term (la
 simulated cold start (items masked with probability p_cold, history IDs with p_hist) and LightGCN edge dropout.
 Tuning: the same random-search budget on validation for every model (objective = warm + cold validation NDCG@10); the best
 hyper-parameters are stored per model. Final runs: every variant x seed with its tuned hyper-parameters. Runs and weights live in the DB."""
-import io, json, time, types
+import dataclasses, io, json, time, types
 import numpy as np
 import torch
 import torch.nn.functional as F
@@ -14,7 +14,8 @@ from .config import fingerprint
 from .constants import COLD, COLLABORATIVE, WARM_IDS
 from .metrics import rank_instances, summarize
 from .progress import bar, fmt_time
-from .s4_models import build_model
+from .s2_protocol import with_validation
+from .s4_models import Fused, build_model
 
 HP_SECTION = {"lr": "train", "weight_decay": "train", "p_cold": "train", "edge_dropout": "train", "lambda_aux": "train",
               "lambda_entropy": "train", "loss": "train", "dropout": "model", "d_f": "model", "weight_floor": "model", "p_delta": "train", "distill": "train"}
@@ -232,7 +233,21 @@ def pack(model):
     return buf.getvalue()
 
 
-def record_run(db, cfg, kind, seed, trial, hp, key, data_id, info, blob=None):
+def refit_data(data):
+    """`data` with the validation targets added to the training sequences (thesis 6.3)."""
+    return dataclasses.replace(data, p=with_validation(data.p))
+
+
+def fit_refit(cfg, data, dev, seed, info, model, log=None, db=None, key=None):
+    """Thesis 6.3: after model selection on validation, the model is refit on training + validation for the test run, for the epoch count chosen on validation.
+    The staged model keeps the gate trained out-of-fold and refits only the experts. Returns the refit model (None when the model has no parameters)."""
+    if not info["n_params"]:
+        return None
+    net, _ = fit(cfg, refit_data(data), dev, seed, log, "refit", db, f"{key}/refit" if key else None, epochs=max(info["best_epoch"], 1), validate=False)
+    return Fused(net, model.fuser) if hasattr(model, "fuser") else net
+
+
+def record_run(db, cfg, kind, seed, trial, hp, key, data_id, info, blob=None, refit_blob=None):
     cid = db.save_config(cfg)
     with db.tx():
         rid = db.run("INSERT INTO runs(name, variant, family, kind, seed, trial, config_id, hp, key, data_id, status, finished, seconds, best_epoch,"
@@ -244,14 +259,22 @@ def record_run(db, cfg, kind, seed, trial, hp, key, data_id, info, blob=None):
                 [(rid, h["epoch"], h["loss"], h["warm"], h["cold"], h["sec"]) for h in info["history"]])
         if blob is not None:
             db.run("INSERT INTO models(run_id, bytes, data) VALUES (?,?,?)", (rid, len(blob), blob))
+        if refit_blob is not None:                  # b"" = a refit model without weights (popularity, kNN): restore rebuilds it from the refit data
+            db.run("INSERT INTO refit_models(run_id, bytes, data) VALUES (?,?,?)", (rid, len(refit_blob), refit_blob))
     return rid
 
 
-def restore(db, run_id, data, dev="cpu"):
-    """Rebuild a trained model from the database (config snapshot + stored weights) -> (model in eval mode, cfg)."""
+def has_refit(db, run_id):
+    return db.scalar("SELECT 1 FROM refit_models WHERE run_id=?", (run_id,)) is not None
+
+
+def restore(db, run_id, data, dev="cpu", refit=False):
+    """Rebuild a trained model from the database (config snapshot + stored weights) -> (model in eval mode, cfg). refit=True: the model refit on training +
+    validation (thesis 6.3), built on the refit data."""
     cfg = C.from_json(db.scalar("SELECT c.json FROM runs r JOIN config c ON c.id = r.config_id WHERE r.id=?", (run_id,)))
-    model, blob = build_model(cfg, data).to(dev), db.scalar("SELECT data FROM models WHERE run_id=?", (run_id,))
-    if blob is not None:
+    model = (build_model(cfg, refit_data(data), base_data=data) if refit else build_model(cfg, data)).to(dev)
+    blob = db.scalar(f"SELECT data FROM {'refit_models' if refit else 'models'} WHERE run_id=?", (run_id,))
+    if blob:
         sd = torch.load(io.BytesIO(blob), map_location=dev)
         missing = {n for n, _ in model.named_parameters()} - set(sd)
         assert not missing, f"stored weights incomplete: {sorted(missing)[:3]}"
@@ -264,7 +287,11 @@ def execute(db, c, data, dev, kind, seed, trial, hp, key, log=None, desc=""):
     """Train one job and store its run (+ weights for final runs); the epoch checkpoint is dropped once the run is stored."""
     from .s5_fuse import fit_staged
     model, info = (fit_staged if c.train.scheme == "staged" and c.family in ("afhe", "acc") else fit)(c, data, dev, seed, log, desc, db, key)
-    record_run(db, c, kind, seed, trial, hp, key, data.id, info, pack(model) if kind == "final" and info["n_params"] else None)
+    final, refit_blob = kind == "final", None
+    if final and c.train.refit:
+        refit = fit_refit(c, data, dev, seed, info, model, log, db, key)
+        refit_blob = b"" if refit is None else pack(refit)
+    record_run(db, c, kind, seed, trial, hp, key, data.id, info, pack(model) if final and info["n_params"] else None, refit_blob)
     db.run("DELETE FROM ckpt WHERE key=? OR key LIKE ?", (key, key + "/%"))     # staged jobs keep one checkpoint per expert net (key/base, key/f0 ...)
     db.commit()
 

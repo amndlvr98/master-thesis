@@ -106,6 +106,7 @@ def post(db, cfg):
     assert got == set(cfg.eval.adjust.p), f"+P views missing: expected {sorted(cfg.eval.adjust.p)}, got {sorted(got)}"
     assert db.scalar("SELECT COUNT(*) FROM frontier WHERE view='' AND split='test'") > 0, "no frontier rows"
     assert db.scalar("SELECT COUNT(DISTINCT run_id) FROM ranks WHERE split='val'") >= n_runs, "validation ranks missing"
+    assert db.scalar("SELECT COUNT(*) FROM refit_models") == n_runs, "refit models missing (train.refit)"
     assert db.scalar("SELECT COUNT(*) FROM gate WHERE grp='segment'") > 0, "no gate statistics"
     assert db.scalar("SELECT COUNT(*) FROM efficiency") == len(VARIANTS), "efficiency missing for some variants"
     assert db.scalar("SELECT COUNT(*) FROM hypotheses") == 23, "hypotheses missing"

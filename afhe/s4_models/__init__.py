@@ -16,8 +16,9 @@ __all__ = ["ENCODERS", "BIN_EDGES", "Adjust", "EvidenceTables", "ExpertNet", "Fu
            "bin_of", "build_model", "dot_scores", "pca_basis", "pca_init", "per_item", "resolve"]
 
 
-def build_model(cfg, data, bare=False):
-    """bare=True: the expert net alone (stage 1 trains it); otherwise the complete model, for the staged scheme Fused(experts, fuser)."""
+def build_model(cfg, data, bare=False, base_data=None):
+    """bare=True: the expert net alone (stage 1 trains it); otherwise the complete model, for the staged scheme Fused(experts, fuser).
+    base_data: the data the gate was trained on when `data` is the refit data; the gate's fixed text features must not change with the refit."""
     if cfg.family == "popularity":
         return Popularity(data.p.counts)
     if cfg.family == "knn":
@@ -26,5 +27,5 @@ def build_model(cfg, data, bare=False):
         return PriorOnly(cfg, data)
     if cfg.train.scheme == "staged":
         net = ExpertNet(cfg, data)
-        return net if bare else Fused(net, Fuser(cfg, data))
+        return net if bare else Fused(net, Fuser(cfg, base_data or data))
     return JointNet(cfg, data)

@@ -7,7 +7,7 @@ import pytest
 import torch
 from afhe import config as C
 from afhe.metrics import macro_weights
-from afhe.s2_protocol import build_temporal, segment_ids
+from afhe.s2_protocol import Protocol, build_temporal, segment_ids, with_validation
 from afhe.s4_models import BIN_EDGES, Fuser, Graph, bin_of
 from afhe.s5_fuse import fold_data, item_folds
 from afhe.s8_stats import bh, boot_stat, holm, superiority
@@ -34,6 +34,15 @@ def test_temporal_splits():
     assert s2.counts.tolist() == [0, 2, 2, 1, 0, 0, 0] and (s2.segment[[4, 5, 6]] == 4).all()     # new items are Cold: no training interaction
     s3 = build_temporal(rows, 6, 50, seg, "s3", 0.5, 0.8)
     assert [(u, t) for u, _, t in s3.val] == [(2, 3)] and s3.test == []
+
+
+def test_refit_adds_the_validation_targets_and_keeps_the_segments():
+    segment = np.array([4, 2, 2, 3, 4], np.int8)
+    p = Protocol(2, 4, [(1, np.array([1, 2], np.int32)), (2, np.array([2, 3], np.int32))], [(1, np.array([1, 2]), 3), (2, np.array([2, 3]), 4)], [(1, np.array([1, 2, 3]), 4)],
+                 np.array([0, 1, 2, 1, 0]), np.array([0, 2, 2]), segment, np.zeros(5, np.int8))
+    q = with_validation(p)
+    assert [tr.tolist() for _, tr in q.train] == [[1, 2, 3], [2, 3, 4]] and q.counts.tolist() == [0, 1, 2, 2, 1] and q.ucount.tolist() == [0, 3, 3]
+    assert (q.segment == segment).all() and q.test == p.test and [tr.tolist() for _, tr in p.train] == [[1, 2], [2, 3]]      # the original is untouched
 
 
 def test_multiplicity_corrections():

@@ -6,7 +6,7 @@ Splits (`protocol.split`) and item segments from TRAINING counts. Stored in `ite
   s3  the same temporal split without a new-item focus: targets of items unseen at the training cutoff are dropped (leakage sensitivity)
   * cold items may appear inside test/validation input histories (represented by text evidence only)"""
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import numpy as np
 from .config import fingerprint
 from .constants import COLD, SEGMENTS, SPARSE_IDS
@@ -116,6 +116,18 @@ def build_protocol(seqs, role, n_items, L, seg):
         test.append((u, s[:-1][-L:], int(s[-1])))
     counts = np.bincount(np.concatenate(trs), minlength=n_items + 1).astype(np.int64)
     return Protocol(len(seqs), n_items, train, val, test, counts, ucount, segment_ids(counts, seg), role)
+
+
+def with_validation(p):
+    """Training data of the refit (thesis 6.3): every user's validation target is appended to the user's training sequence, counts are recomputed. The segments
+    stay frozen (defined from the original training counts) and test histories / targets are unchanged. Held-out test-cold items stay cold."""
+    target = {u: t for u, _, t in p.val}
+    train = [(u, np.append(tr, target[u]).astype(np.int32) if u in target else tr) for u, tr in p.train]
+    ucount = p.ucount.copy()
+    for u, tr in train:
+        ucount[u] = len(tr)
+    counts = np.bincount(np.concatenate([tr for _, tr in train]), minlength=p.n_items + 1).astype(np.int64)
+    return replace(p, train=train, counts=counts, ucount=ucount)
 
 
 def verify(p):

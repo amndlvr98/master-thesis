@@ -50,6 +50,7 @@ MIGRATIONS = [
     """,
     """
     ALTER TABLE tests ADD COLUMN p_bh REAL;
+    CREATE TABLE refit_models(run_id INTEGER PRIMARY KEY, bytes INTEGER, data BLOB);
     CREATE TABLE dominance(model TEXT, other TEXT, d_all REAL, lo_all REAL, d_sparse REAL, lo_sparse REAL, dominates INTEGER, data_id TEXT);
     CREATE TABLE strata(model TEXT, kind TEXT, key INTEGER, metric TEXT, value REAL, n INTEGER, data_id TEXT);
     """,

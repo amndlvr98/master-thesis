@@ -18,7 +18,7 @@ from .db import from_blob, to_blob
 from .metrics import exposure_rows, hit_rows, macro_weights, metric_rows, per_user, pool_rows, rank_instances
 from .progress import bar, fmt_time
 from .s4_models import Adjust
-from .s5_train import restore
+from .s5_train import has_refit, restore
 
 
 def test_subset(data, cfg):
@@ -147,9 +147,12 @@ def run(cfg, db, log, force=False):
     for r in runs:
         pb.update(1)
         model, _ = restore(db, r["id"], data, dev)
-        views = [("", model)] + [(v, Adjust(model, xs[v]).to(dev)) for v, names in cfg.eval.adjust.items() if r["variant"] in names and v in xs]
-        log.info(f"{r['variant']} s{r['seed']}: views {[v or 'model' for v, _ in views]}")
-        for view, m in views:
+        refit = cfg.eval.refit and has_refit(db, r["id"])
+        final_model = restore(db, r["id"], data, dev, refit=True)[0] if refit else model          # the model that meets the test targets (thesis 6.3)
+        wrap = lambda base, v: base if not v else Adjust(base, xs[v]).to(dev)
+        views = [(v, wrap(model, v), wrap(final_model, v)) for v in [""] + [v for v, names in cfg.eval.adjust.items() if r["variant"] in names and v in xs]]
+        log.info(f"{r['variant']} s{r['seed']}: views {[v or 'model' for v, _, _ in views]}{' (test on the refit model)' if refit else ''}")
+        for view, m, m_test in views:
             sfx = f"_{view}" if view else ""
             if not force and has(r["id"], "test" + sfx) and has(r["id"], "val" + sfx):
                 continue
@@ -157,7 +160,8 @@ def run(cfg, db, log, force=False):
             if hasattr(m, "decomp"):
                 w, ok, vrows, _ = ev.operate(m, ref)
                 m.set_w(w)
-                trows = ev.grid_rows(rank_instances(m, ev.inst["test"], data, dev, cfg.eval.batch_users, ws=cfg.eval.gammas), "test")
+                m_test.set_w(w)
+                trows = ev.grid_rows(rank_instances(m_test, ev.inst["test"], data, dev, cfg.eval.batch_users, ws=cfg.eval.gammas), "test")
                 with db.tx():
                     db.run("DELETE FROM frontier WHERE run_id=? AND view=?", (r["id"], view))
                     db.run("INSERT OR REPLACE INTO operating(run_id, view, gamma, feasible, ref, info) VALUES (?,?,?,?,?,?)",
@@ -168,7 +172,7 @@ def run(cfg, db, log, force=False):
                 log.info(f"{tag}: operating point {w:g}{'' if ok else ' (no feasible strength)'}")
             elif not has(r["id"], "val" + sfx):
                 ev.store(r["id"], "val" + sfx, *ev.evaluate(m, "val", False))
-            rows, cold, arrays = ev.evaluate(m, "test", view == "", desc=tag)
+            rows, cold, arrays = ev.evaluate(m_test, "test", view == "", desc=tag)
             ev.store(r["id"], "test" + sfx, rows, cold, arrays)
             v = {(s, k): x for s, k, x, _ in rows}
             done += 1
