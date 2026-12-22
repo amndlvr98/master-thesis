@@ -273,7 +273,7 @@ def run_job(cfg, db, log, data, job):
     key = run_key(c, job["hp"], job["seed"], job["kind"], data.id)
     assert key == job["key"], "worker configuration differs from the parent (different --profile / --set?)"
     desc = f"{cfg.variant} {'trial ' + str(job['trial'] + 1) if job['kind'] == 'tune' else 's' + str(job['seed'])}"
-    execute(db, c, data, pick_device(cfg, log), job["kind"], job["seed"], job["trial"], job["hp"], key, log if job["kind"] == "final" else None, desc)
+    execute(db, c, data, pick_device(cfg, log), job["kind"], job["seed"], job["trial"], job["hp"], key, log.child("tune" if job["kind"] == "tune" else "train"), desc)
 
 
 def submit(cfg, db, log, data, dev, v, c, kind, seed, trial, hp, key, spawn, desc):
