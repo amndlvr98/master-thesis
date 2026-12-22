@@ -177,7 +177,6 @@ def fit(cfg, data, dev, seed, log=None, desc="", db=None, key=None, epochs=None,
         opt.zero_grad()
         # leak-free edge split (thesis 7.5): in every epoch a random message set builds the graph, the remaining edges supervise the collaborative expert
         keep = torch.rand(len(model.graph.eu), device=dev) < cfg.model.message_frac if getattr(model, "leakfree", False) else None
-        pb = bar(total=-(-len(order) // t.batch_size), desc=f"{desc} epoch {ep}/{E}", unit="batch", leave=False)
         for si, s in enumerate(range(0, len(order), t.batch_size)):
             idx = order[s:s + t.batch_size]
             users, hist, pos = inst.batch(idx, dev)
@@ -200,18 +199,24 @@ def fit(cfg, data, dev, seed, log=None, desc="", db=None, key=None, epochs=None,
                 opt.step()
                 opt.zero_grad()
             tot, nb = tot + float(loss.item()), nb + 1
-            pb.update(1)
-        pb.close()
+        epoch_sec = time.time() - e0
         v = _val(model, data, cfg, dev) if validate else {"warm": 0.0, "cold": 0.0}
-        info["history"].append({"epoch": ep, "loss": tot / nb, "warm": v["warm"], "cold": v["cold"], "sec": time.time() - e0})
-        if log:
-            el = spent + time.time() - t0
-            log.info(f"epoch {ep:2d}/{E} loss {tot / nb:.4f} | val NDCG@10 warm {v['warm']:.4f} cold {v['cold']:.4f} | {time.time() - e0:.0f}s, "
-                     f"elapsed {fmt_time(el)}, at most {fmt_time(el / ep * (E - ep))} left")
+        info["history"].append({"epoch": ep, "loss": tot / nb, "warm": v["warm"], "cold": v["cold"], "sec": epoch_sec})
         if not validate or v["warm"] > best["warm"]:
             best, bad, info["best_epoch"] = {**v, "state": _params(model)}, 0, ep
+            improved = True
         else:
             bad += 1
+            improved = False
+        if log:
+            el = spent + time.time() - t0
+            eta = el / max(ep, 1) * max(0, E - ep)
+            rate = nb / max(epoch_sec, 1e-9)
+            status = f"best epoch {info['best_epoch']}" + (", improved" if improved else f", patience {bad}/{t.patience}")
+            validation = f"val NDCG@10 warm {v['warm']:.4f} cold {v['cold']:.4f}" if validate else "validation disabled"
+            log.info(f"{desc} epoch {ep}/{E} | loss {tot / max(nb, 1):.4f} | {validation} | "
+                     f"{nb} batches, {rate:.2f} batch/s | {epoch_sec:.1f}s | {status} | "
+                     f"elapsed {fmt_time(el)}, ETA {fmt_time(eta)}")
         if db is not None and key:
             _save_ckpt(db, key, ep, model, opt, best, bad, info, spent + time.time() - t0)
     model.load_state_dict(best["state"], strict=False)
@@ -274,7 +279,7 @@ def run_job(cfg, db, log, data, job):
 def submit(cfg, db, log, data, dev, v, c, kind, seed, trial, hp, key, spawn, desc):
     """Run one job in-process, or (spawn) in a fresh process that is retried if it crashes. The result is read back from the database."""
     if spawn is None or c.family in NO_TRAIN:
-        return execute(db, c, data, dev, kind, seed, trial, hp, key, log.child(f"train {v} s{seed}") if kind == "final" else None, desc)
+        return execute(db, c, data, dev, kind, seed, trial, hp, key, log.child(log.stage), desc)
     for attempt in range(1 + cfg.compute.retries):
         if spawn(v, {"kind": kind, "seed": seed, "trial": trial, "hp": hp, "key": key}) and db.one("SELECT 1 FROM runs WHERE key=? AND status='done'", (key,)):
             return
