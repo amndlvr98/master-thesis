@@ -184,7 +184,7 @@ class Db:
             path = self.backup_to(self._backup_directory, keep=self._backup_keep)
             print(f"[afhe] final verified database backup: {path}", flush=True)
 
-        def close(self):
+    def close(self):
         """Close the SQLite connection."""
         self.con.close()
 
