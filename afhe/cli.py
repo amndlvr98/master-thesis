@@ -126,6 +126,8 @@ def main(argv=None):
     common.add_argument("--variant", help="variant from Part C of the config")
     common.add_argument("--set", nargs="*", default=[], metavar="K=V")
     common.add_argument("--force", action="store_true", help="redo the stage even if it is up to date")
+    common.add_argument("--backup-dir", help="directory for verified periodic SQLite snapshots (recommended on Google Drive)")
+    common.add_argument("--backup-interval", type=float, default=120, help="seconds between SQLite snapshots (default: 120)")
     for name, text in COMMANDS.items():
         sub.add_parser(name, parents=[common], help=text)
     sub.choices["fit"].add_argument("--job", required=True)
@@ -154,6 +156,10 @@ def main(argv=None):
     db = Db(db_path(cfg))
     db.save_config(cfg)
     try:
+        if args.backup_dir and args.cmd in ("tune", "train", "eval", "analyze", "stats"):
+            if args.backup_interval <= 0:
+                sys.exit("--backup-interval must be greater than zero")
+            db.start_auto_backup(args.backup_dir, interval=args.backup_interval)
         if args.cmd == "status":
             return cmd_status(cfg, db)
         if args.cmd == "fit":
@@ -179,4 +185,6 @@ def main(argv=None):
                 log.error(str(e))
                 sys.exit(1)
     finally:
+        if getattr(db, "_backup_stop", None) is not None:
+            db.stop_auto_backup(final=True)
         db.close()
