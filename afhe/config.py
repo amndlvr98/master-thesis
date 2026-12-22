@@ -128,6 +128,7 @@ def validate(cfg):
     assert t.select_k >= 1 and not (t.logq and t.loss != "sampled"), "train.select_k >= 1; train.logq needs train.loss: sampled"
     assert 0 <= m.expert_dropout < 1, "model.expert_dropout in [0, 1)"
     assert cfg.data.source in ("amazon", "csv") and (cfg.data.source == "amazon" or (cfg.data.csv.interactions and cfg.data.csv.items)), "data.source amazon | csv (csv needs data.csv.interactions and data.csv.items)"
+    assert 0 < t.user_frac <= 1, "train.user_frac in (0, 1]"
     assert m.d_t >= 1 and 0 < m.message_frac < 1 and m.kappa0 > 0, "model.d_t >= 1, 0 < message_frac < 1, kappa0 > 0"
     assert t.loss in ("sampled", "full"), f"train.loss={t.loss!r}"
     assert m.fusion in ("score", "representation"), f"model.fusion={m.fusion!r}"

@@ -82,8 +82,9 @@ class Fuser(nn.Module):
         c = torch.einsum("bld,nd->bln", th, self.Twn[1:]) if cand is None else torch.einsum("bld,bcd->blc", th, self.Twn[cand])
         return c.masked_fill((hist == 0)[:, :, None], -1.0).max(1).values
 
-    def forward(self, parts, hist, cand=None):
-        """-> (s0 [B,C], x [B,C] = log prior, g [B,C,K] or None); fused score = s0 + gamma x."""
+    def forward(self, parts, hist, cand=None, drop=None):
+        """-> (s0 [B,C], x [B,C] = log prior, g [B,C,K] or None); fused score = s0 + gamma x. drop = index of an expert to knock out: it is treated as unavailable
+        for every item and the gate renormalises over the others (knock-out faithfulness, thesis 7.18)."""
         S, B, K = parts["S"], hist.shape[0], len(self.K)
         it = lambda v: per_item(v, cand, B)
         n, lam = it(parts["cnt"]), it(parts["lam"])
@@ -93,6 +94,8 @@ class Fuser(nn.Module):
         r = torch.cat([torch.stack([torch.log1p(n), nu, Lu, 1 - avail, it(self.q), lam, self._maxcos(hist, cand)], -1), self.rho[bin_of(n)] * float(self.rel)], -1)
         St = torch.stack(S, -1)
         A = torch.stack([avail if k == COLLABORATIVE else ones() for k in self.K], -1) if self.mode != "user" else torch.ones_like(St)
+        if drop is not None:
+            A = A * (1 - F.one_hot(torch.tensor(drop, device=n.device), K).to(A))
         Ab = A > 0 if self.renorm else torch.ones_like(A, dtype=torch.bool)
         o = self.cal(r) if self.calib else None
         Sc = F.softplus(o[..., :K]) * St + o[..., K:] if self.calib else St
@@ -122,7 +125,7 @@ class Fuser(nn.Module):
                 oth = Ab.float() * (1 - one)
                 g = one * gs + (1 - one) * oth / oth.sum(-1, keepdim=True).clamp(min=1) * (1 - gs)
             else:
-                g = torch.softmax(logit if self.mode == "user" else logit.masked_fill(~Ab, float("-inf")), -1)
+                g = torch.softmax(logit if self.mode == "user" else logit.masked_fill(~Ab, float("-inf")), -1).nan_to_num(0.0)   # no available expert: weight 0, the prior alone ranks the item
             if self.mode == "hard":                           # F15: hard routing, one expert per pair (straight-through gradient)
                 g = F.one_hot(g.argmax(-1), K).to(g) + g - g.detach()
             if self.eps > 0:                                  # weight floor over the available experts
@@ -150,7 +153,14 @@ class Fused(nn.Module):
     def set_w(self, w):
         self.fuser.gamma.data.fill_(w)
 
+    @torch.no_grad()
+    def knockout(self, users, hist, k):
+        """The fused score without expert k (index into `K`)."""
+        _, parts = self.net(users, hist, None)
+        s0, x, _ = self.fuser(parts, hist, None, drop=k)
+        return s0 + self.fuser.gamma * x
+
     def forward(self, users, hist, cand=None, step=None):
         _, parts = self.net(users, hist, cand, step)
         s0, x, g = self.fuser(parts, hist, cand)
-        return s0 + self.fuser.gamma * x, {"S": parts["S"], "g": g}
+        return s0 + self.fuser.gamma * x, {"S": parts["S"], "g": g, "cnt": parts["cnt"]}

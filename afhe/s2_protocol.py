@@ -130,6 +130,14 @@ def with_validation(p):
     return replace(p, train=train, counts=counts, ucount=ucount)
 
 
+def subsample_users(p, frac, seed):
+    """Data-scale study (thesis 8.7, AO27 / H14): the training sequences of a random `frac` of the users; counts follow, segments stay frozen (defined on the full
+    training data) and validation / test are unchanged, so every fraction is evaluated on the same targets."""
+    keep = np.random.default_rng(seed).random(len(p.train)) < frac
+    train = [x for x, k in zip(p.train, keep) if k]
+    return replace(p, train=train, counts=np.bincount(np.concatenate([tr for _, tr in train]), minlength=p.n_items + 1).astype(np.int64))
+
+
 def verify(p):
     """Leakage checks (fail fast)."""
     assert all((p.role[s] == 0).all() for _, s in p.train), "cold item found in a training sequence"

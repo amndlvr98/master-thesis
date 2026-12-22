@@ -1,4 +1,4 @@
-"""STAGE 7  ANALYZE  (thesis 7.15)
+"""STAGE 7  ANALYZE  (thesis 7.15, 7.18; the behaviour analyses are in s7_behaviour)
 Gate analysis of the models in analysis.gate_models: mean / variance of the gate weights per segment and as a function of log(1+n_i), text
 quality and user history length, normalised entropy (collapse check), cold-vs-head effect size, per-item mean weights (for P4). Plus efficiency:
 parameters, training time per epoch, inference time per 1,000 user-item pairs and per user for full ranking, GPU memory."""
@@ -13,6 +13,7 @@ from .metrics import pad_batch, rank_instances
 from .progress import bar, fmt_time
 from .constants import BRANCHES, SEGMENTS
 from .s5_train import restore
+from .s7_behaviour import run_all as behaviour
 
 
 class GateAcc:
@@ -140,5 +141,6 @@ def run(cfg, db, log, force=False):
     t0, data, dev = time.time(), load_data(db, cfg), pick_device(cfg, log)
     g = analyze_gate(db, cfg, data, log, dev, force)
     e = efficiency(db, cfg, data, log, dev, force)
-    db.stage_finish("analyze", fingerprint(cfg, "analysis", extra=data.id), time.time() - t0, {"gate_runs": g, "efficiency_variants": db.scalar("SELECT COUNT(*) FROM efficiency")})
+    b = behaviour(db, cfg, data, log, dev, force)
+    db.stage_finish("analyze", fingerprint(cfg, "analysis", extra=data.id), time.time() - t0, {"gate_runs": g, "efficiency_variants": db.scalar("SELECT COUNT(*) FROM efficiency"), "behaviour_runs": b})
     log.info(f"analysis finished: gate statistics for {g} runs, efficiency for {e} variants in {fmt_time(time.time() - t0)}")

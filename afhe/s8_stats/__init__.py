@@ -33,13 +33,14 @@ def run(cfg, db, log, force=False):
     models, dominance_rows = descriptive.dominance(ev, tester)
     verdicts = hypotheses.evaluate(ev, tester, ref, models, dominance_rows)
     strata = descriptive.strata(ev, models)
+    taxonomy = descriptive.taxonomy(ev, [v for v in cfg.stats.taxonomy_models if ev.has(v)])
     cv = descriptive.seed_noise(ev)
     delta = cfg.stats.delta_rel
     if cv and 2 * max(cv.values()) > 100 * delta:
         log.warn(f"twice the seed-to-seed variation of overall NDCG@10 ({2 * max(cv.values()):.1f}%) exceeds the margin {delta:.1%}: enlarge the margin or the number of seeds BEFORE reading P3 (thesis 7.15)")
     tests = tester.tests
     with db.tx():
-        for table in ("tests", "hypotheses", "dominance", "strata"):
+        for table in ("tests", "hypotheses", "dominance", "strata", "taxonomy"):
             db.run(f"DELETE FROM {table} WHERE data_id=?", (data.id,))
         db.many("INSERT INTO tests(endpoint, family, model, baseline, metric, segment, n, estimate, ci_lo, ci_hi, p, p_holm, p_bh, verdict, detail, data_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 [(x["endpoint"], x["family"], x["model"], x["baseline"], x["metric"], x["segment"], x["n"], x["estimate"], x["ci_lo"], x["ci_hi"], x["p"], x["p_holm"], x["p_bh"],
@@ -47,6 +48,7 @@ def run(cfg, db, log, force=False):
         db.many("INSERT INTO hypotheses(id, statement, verdict, evidence, data_id) VALUES (?,?,?,?,?)", [(*h, data.id) for h in verdicts])
         db.many("INSERT INTO dominance(model, other, d_all, lo_all, d_sparse, lo_sparse, dominates, data_id) VALUES (?,?,?,?,?,?,?,?)", [(*d, data.id) for d in dominance_rows])
         db.many("INSERT INTO strata(model, kind, key, metric, value, n, data_id) VALUES (?,?,?,?,?,?,?)", [(*s, data.id) for s in strata])
+        db.many("INSERT INTO taxonomy(data_id, model, cls, share, n) VALUES (?,?,?,?,?)", [(data.id, *x) for x in taxonomy])
     db.stage_finish("stats", fingerprint(cfg, "stats", extra=data.id), time.time() - t0,
                     {"tests": len(tests), "strongest": ref, "hypotheses": {h[0]: h[2] for h in verdicts}, "seed_cv_pct": cv, "delta_rel": delta, "bootstrap": cfg.stats.bootstrap})
     for hid, text, verdict, evidence in verdicts:

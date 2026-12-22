@@ -500,7 +500,36 @@ class Report:
                 by.setdefault(x["model"], {})[x["key"]] = x["value"]
             out.append("<h3>Warm-up curve: NDCG@10 by training count of the target item</h3>")
             out.append(self.table("Warm-up", ["Model", *lab], [[m, *[f4(v.get(k)) for k in range(len(lab))]] for m, v in by.items()]))
-        out += [self.frontier(), self.k_curves(), self.pool_table(), self.seed_table()]
+        out += [self.frontier(), self.k_curves(), self.pool_table(), self.seed_table(), self.behaviour()]
+        return "".join(out)
+
+    def behaviour(self):
+        """Routing agreement, knock-out faithfulness, text degradation, shrinkage and the error taxonomy (thesis 7.18)."""
+        d, out = (self.data_id,), []
+        rows = self.q("SELECT model, expert, AVG(auc) a, AVG(n) n FROM routing WHERE data_id=? GROUP BY model, expert ORDER BY model, expert", d)
+        if rows:
+            out.append("<h3>Does the gate know which expert is best?</h3><p class=sub>AUC of the gate weight of an expert at the target item for the event 'this expert ranks the target best' (0.5 = chance).</p>")
+            out.append(self.table("Routing agreement", ["Model", "Expert", "AUC", "Users"], [[x["model"], x["expert"], f4(x["a"]), f'{x["n"]:.0f}'] for x in rows]))
+        rows = self.q("SELECT model, expert, AVG(spearman) s, AVG(mean_drop) m FROM knockout WHERE data_id=? GROUP BY model, expert ORDER BY model, expert", d)
+        if rows:
+            out.append("<h3>Knock-out faithfulness</h3><p class=sub>Spearman correlation between the weight the gate gives an expert on the top-10 items and the NDCG@10 lost when that expert is removed; "
+                       "mean drop = average NDCG@10 lost.</p>")
+            out.append(self.table("Knock-out", ["Model", "Expert", "Spearman", "Mean NDCG@10 drop"], [[x["model"], x["expert"], f4(x["s"]), f4(x["m"])] for x in rows]))
+        rows = self.q("SELECT model, mode, segment, metric, AVG(value) v FROM degradation WHERE data_id=? GROUP BY model, mode, segment, metric", d)
+        if rows:
+            by = {}
+            for x in rows:
+                by.setdefault((x["model"], x["segment"], x["metric"]), {})[x["mode"]] = x["v"]
+            out.append("<h3>Text degradation</h3><p class=sub>Quality when the item text embeddings are shuffled across items or replaced by noise.</p>")
+            out.append(self.table("Text degradation", ["Model", "Subset", "Metric", "Intact", "Shuffled", "Noise"], [[m, s, k, f4(v.get("none")), f4(v.get("shuffle")), f4(v.get("noise"))] for (m, s, k), v in sorted(by.items())]))
+        rows = self.q("SELECT grp, key, AVG(value) v FROM shrinkage WHERE data_id=? GROUP BY grp, key ORDER BY grp, key", d)
+        if rows:
+            out.append("<h3>Learned shrinkage</h3><p class=sub>kappa = items at which behaviour and content weigh equally (per text-length quartile); lambda = mean posterior weight of the behavioural part per segment.</p>")
+            out.append(self.table("Shrinkage", ["Quantity", "Group", "Value"], [[x["grp"], x["key"], f4(x["v"])] for x in rows]))
+        rows = self.q("SELECT model, cls, share, n FROM taxonomy WHERE data_id=? ORDER BY model, rowid", d)
+        if rows:
+            out.append("<h3>Error taxonomy</h3><p class=sub>Share of the misses (target ranked below 10) by cause; the first class that applies.</p>")
+            out.append(self.table("Error taxonomy", ["Model", "Class", "Share of misses", "Misses"], [[x["model"], x["cls"], f'{100 * x["share"]:.1f}%', x["n"]] for x in rows]))
         return "".join(out)
 
     def frontier(self):

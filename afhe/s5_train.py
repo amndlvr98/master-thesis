@@ -14,7 +14,7 @@ from .config import fingerprint
 from .constants import COLD, COLLABORATIVE, WARM_IDS
 from .metrics import rank_instances, summarize
 from .progress import bar, fmt_time
-from .s2_protocol import with_validation
+from .s2_protocol import subsample_users, with_validation
 from .s4_models import Fused, build_model
 
 HP_SECTION = {"lr": "train", "weight_decay": "train", "p_cold": "train", "edge_dropout": "train", "lambda_aux": "train",
@@ -233,6 +233,11 @@ def pack(model):
     return buf.getvalue()
 
 
+def train_view(data, cfg):
+    """The data a model is trained on: all users, or the random user fraction of the data-scale study (train.user_frac, thesis 8.7)."""
+    return data if cfg.train.user_frac >= 1 else dataclasses.replace(data, p=subsample_users(data.p, cfg.train.user_frac, cfg.seed))
+
+
 def refit_data(data):
     """`data` with the validation targets added to the training sequences (thesis 6.3)."""
     return dataclasses.replace(data, p=with_validation(data.p))
@@ -272,6 +277,7 @@ def restore(db, run_id, data, dev="cpu", refit=False):
     """Rebuild a trained model from the database (config snapshot + stored weights) -> (model in eval mode, cfg). refit=True: the model refit on training +
     validation (thesis 6.3), built on the refit data."""
     cfg = C.from_json(db.scalar("SELECT c.json FROM runs r JOIN config c ON c.id = r.config_id WHERE r.id=?", (run_id,)))
+    data = train_view(data, cfg)
     model = (build_model(cfg, refit_data(data), base_data=data) if refit else build_model(cfg, data)).to(dev)
     blob = db.scalar(f"SELECT data FROM {'refit_models' if refit else 'models'} WHERE run_id=?", (run_id,))
     if blob:
@@ -286,6 +292,7 @@ def restore(db, run_id, data, dev="cpu", refit=False):
 def execute(db, c, data, dev, kind, seed, trial, hp, key, log=None, desc=""):
     """Train one job and store its run (+ weights for final runs); the epoch checkpoint is dropped once the run is stored."""
     from .s5_fuse import fit_staged
+    data = train_view(data, c)
     model, info = (fit_staged if c.train.scheme == "staged" and c.family in ("afhe", "acc") else fit)(c, data, dev, seed, log, desc, db, key)
     final, refit_blob = kind == "final", None
     if final and c.train.refit:

@@ -58,6 +58,15 @@ def noninferiority(a, b, cluster, B, rng, delta, alpha):
             "p": float((1 + (rel <= -delta).sum()) / (B + 1)), "p2": None, "n": a.shape[1]}
 
 
+def kendall_tau(x, y):
+    """Kendall's tau-a of two score vectors over the same objects (no ties expected)."""
+    n, s = len(x), 0
+    for i in range(n):
+        for j in range(i + 1, n):
+            s += np.sign(x[i] - x[j]) * np.sign(y[i] - y[j])
+    return float(s / (n * (n - 1) / 2)) if n > 1 else float("nan")
+
+
 def align(a, b):
     """Seed axes of two arrays: equal | one run (a deterministic model) broadcast | the common first seeds."""
     if len(a) == len(b):

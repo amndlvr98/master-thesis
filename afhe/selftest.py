@@ -52,7 +52,8 @@ VARIANTS = ["popularity", "knn", "prior", "gru4rec", "sasrec", "sasrec_text", "l
             "afhe", "g1_unmasked", "g2_count_gate", "g3_rule_gate", "g4_fixed_weights", "g5_insample_gate", "f6_user_gate", "f13_stacking", "f14_rrf", "r1_id_only",
             "r2_hard_switch", "e1_no_semantic", "e3_no_graph", "e4_no_prior", "e5_standard_graph", "afhe_acc", "acc_no_text", "acc_equal_gate", "ao8_global_weights",
             "ao14_staged", "ao19_cosine", "ao20_free_bias", "ao20_count_prior", "r3_fixed_kappa", "r5_cold_drop", "r5_cold_unknown", "pr2_prior_no_content",
-            "g6_random_mask", "g11_text_summary", "l1_sasrec_logq", "f12_poe", "f15_hard_routing", "f1_concat_no_graph", "f9_concat_dropout", "f3_gated_sum"]
+            "g6_random_mask", "g11_text_summary", "l1_sasrec_logq", "f12_poe", "f15_hard_routing", "f1_concat_no_graph", "f9_concat_dropout", "f3_gated_sum",
+            "e7_only_graph", "afhe_frac50", "concat_frac25", "f1_concat_only_text"]
 
 
 def models(db, cfg, sets):
@@ -107,6 +108,9 @@ def post(db, cfg):
     assert db.scalar("SELECT COUNT(*) FROM frontier WHERE view='' AND split='test'") > 0, "no frontier rows"
     assert db.scalar("SELECT COUNT(DISTINCT run_id) FROM ranks WHERE split='val'") >= n_runs, "validation ranks missing"
     assert db.scalar("SELECT COUNT(*) FROM refit_models") == n_runs, "refit models missing (train.refit)"
+    assert db.scalar("SELECT COUNT(*) FROM routing") > 0 and db.scalar("SELECT COUNT(*) FROM knockout") > 0, "routing / knock-out analyses missing"
+    assert db.scalar("SELECT COUNT(*) FROM degradation") > 0 and db.scalar("SELECT COUNT(*) FROM shrinkage") > 0, "text degradation / shrinkage missing"
+    assert db.scalar("SELECT COUNT(*) FROM taxonomy") > 0, "error taxonomy missing"
     assert db.scalar("SELECT COUNT(*) FROM gate WHERE grp='segment'") > 0, "no gate statistics"
     assert db.scalar("SELECT COUNT(*) FROM efficiency") == len(VARIANTS), "efficiency missing for some variants"
     assert db.scalar("SELECT COUNT(*) FROM hypotheses") == 23, "hypotheses missing"

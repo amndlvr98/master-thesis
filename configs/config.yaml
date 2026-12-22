@@ -135,6 +135,7 @@ train:
   patience: 5             # early stopping on warm-validation NDCG@select_k (7.9: patience 10 in the main profile)
   refit: true             # thesis 6.3: after model selection on validation every final run is refit on training + validation (same epoch count) for the TEST evaluation;
                           # tuning, gamma* and every strongest-baseline choice use the pre-refit models. false = evaluate the validation-selected models (halves the cost)
+  user_frac: 1.0          # data-scale study (AO27, H14): train on this random share of the users' sequences; validation and test stay the same
   select_k: 20            # cut-off of the validation NDCG used for early stopping, model selection and tuning (thesis 7.9: NDCG@20)
   loss: full              # full = softmax over ALL training items (thesis 7.9, every model) | sampled = positive + n_neg negatives (ablation L1)
   logq: false             # sampled loss only: subtract log q(item), the sampling probability, from the negative logits (ablation L1: sampled + logQ)
@@ -154,7 +155,9 @@ train:
              afhe, g1_unmasked, g2_count_gate, g3_rule_gate, g4_fixed_weights, g4_fixed_insample, g5_insample_gate, g7_no_reliability, g8_no_calibration,
              f6_user_gate, f13_stacking, f14_rrf, f12_poe, f15_hard_routing, f1_concat_no_graph, f1_concat_no_text, f9_concat_dropout, f3_gated_sum, r1_id_only, r2_hard_switch, e1_no_semantic, e2_no_sequential, e3_no_graph, e4_no_prior, e5_standard_graph,
              x1_gru_encoder, r3_fixed_kappa, r4_no_dropout, r5_cold_drop, r5_cold_unknown, pr2_prior_no_content, e6_message50, e6_message90, e6_layers1,
-             e6_layers3, x3_no_whiten, g6_random_mask, g11_text_summary, l1_sasrec_sampled, l1_sasrec_logq, afhe_acc, acc_no_text, acc_no_graph, acc_equal_gate, ao8_global_weights, ao14_staged, ao19_cosine, ao20_free_bias, ao20_count_prior]
+             e6_layers3, x3_no_whiten, g6_random_mask, g11_text_summary, l1_sasrec_sampled, l1_sasrec_logq, f1_concat_no_seq, f1_concat_only_text, f1_concat_only_seq, f1_concat_only_graph,
+             concat_frac25, concat_frac50, e7_only_semantic, e7_only_sequential, e7_only_graph, afhe_frac25, afhe_frac50, ao27_acc_frac25, ao27_acc_frac50,
+             afhe_acc, acc_no_text, acc_no_graph, acc_equal_gate, ao8_global_weights, ao14_staged, ao19_cosine, ao20_free_bias, ao20_count_prior]
              # `python -m afhe train` trains all of them (variants without their own tuning use the hyper-parameters of their family's main model)
 tune:
   trials: 6               # random-search trials per model (same budget for every model, validation only)
@@ -214,6 +217,7 @@ eval:
 # ------------------------------------------------------------------------------------------------------
 analysis:
   gate_models: [afhe, g2_count_gate, g3_rule_gate, f6_user_gate, afhe_acc]   # variants whose gate is analysed (per segment, vs log count, history length, text quality)
+  degrade_models: [afhe, sasrec_text, content_only, concat_fusion, knn]   # text degradation (7.18): text embeddings shuffled across items / replaced by noise
   gate_users: 500         # test users used for the gate analysis (all items are scored for each of them)
   gate_bins: 8            # bins of log(1+n_i) for the gate-vs-count curve
   ablations: [g1_unmasked, g2_count_gate, g3_rule_gate, g4_fixed_weights, g4_fixed_insample, g5_insample_gate, g7_no_reliability, g8_no_calibration, f6_user_gate, f13_stacking,
@@ -222,6 +226,8 @@ analysis:
               g6_random_mask, g11_text_summary]   # compared with A0 = afhe in the stats stage
   fusion_family: [concat_fusion, f2_additive, f4_concat_avail, f1_concat_no_graph, f9_concat_dropout, f3_gated_sum, g4_fixed_weights, g2_count_gate, f6_user_gate, afhe,
                   f13_stacking, f14_rrf, f12_poe, f15_hard_routing]   # thesis 7.13: members share one parameter budget (+-10%); the report checks it (tune d_f to match)
+  acc_fusion: [afhe_acc, acc_equal_gate, ao8_global_weights, ao14_staged, concat_fusion, f2_additive]   # H20 / H23: fusion and accuracy-only AFHE models
+  acc_single: [sasrec, content_only, lightgcn, gru4rec]                                            # H20: single-evidence models
   acc_ablations: [acc_no_text, acc_no_graph, acc_equal_gate, ao8_global_weights, ao14_staged, ao19_cosine, ao20_free_bias, ao20_count_prior]                                          # compared with afhe_acc
 
 # ------------------------------------------------------------------------------------------------------
@@ -246,6 +252,7 @@ stats:
   alpha: 0.05
   delta_rel: 0.03         # non-inferiority margin (thesis 7.15: 3% relative; must exceed twice the seed standard deviation, appendix C): allowed relative NDCG@10 loss overall (fix it BEFORE looking at test results)
   best_baseline_from: [popularity, knn, prior, gru4rec, sasrec, sasrec_text, lightgcn, content_only, concat_fusion, f2_additive, f4_concat_avail]   # pool for P1-P3 (plain models)
+  taxonomy_models: [afhe, g3_rule_gate, g5_insample_gate]   # error taxonomy of the misses (needs single-expert ranks)
   rule_gate: g3_rule_gate # P4 / H7: the count-rule gate the learned gate is compared with (routing regret)
   p4_segment: sparse      # target subset of P4
   debias_rho: [0.5, 1.0]  # H11: popularity-debiased Recall@50 with weights n_target^-rho
@@ -378,6 +385,12 @@ variants:
   f4_concat_avail:   {family: concat, set: {model.concat_avail: true}}                      # F4: concatenation + availability flags and log-counts as inputs
   f1_concat_no_graph:  {family: concat, set: {model.branches: [L, M]}}                              # F1 / D8: concatenation over a subset of the experts (here without the graph)
   f1_concat_no_text:   {family: concat, set: {model.branches: [M, G]}}
+  f1_concat_no_seq:    {family: concat, set: {model.branches: [L, G]}}
+  f1_concat_only_text: {family: concat, set: {model.branches: [L]}}                                 # lattice of H17: concatenation over one expert
+  f1_concat_only_seq:  {family: concat, set: {model.branches: [M]}}
+  f1_concat_only_graph: {family: concat, set: {model.branches: [G]}}
+  concat_frac25:       {family: concat, set: {train.user_frac: 0.25}}                               # H14: data scale
+  concat_frac50:       {family: concat, set: {train.user_frac: 0.5}}
   f9_concat_dropout:   {family: concat, set: {model.expert_dropout: 0.2}}                           # F9: concatenation with expert dropout
   f3_gated_sum:        {family: proto, set: {model.fusion: representation}}                         # F3: gate over the branch vectors, one read-out (representation-level fusion)
   proto:             {family: proto}                                                        # the gated prototype of the preliminary study: joint training, simulated cold start (the failure of 1.3)
@@ -403,6 +416,11 @@ variants:
   e1_no_semantic:      {family: afhe, use: [staged], set: {model.branches: [M, G]}}            # E1
   e2_no_sequential:    {family: afhe, use: [staged], set: {model.branches: [L, G]}}            # E2
   e3_no_graph:         {family: afhe, use: [staged], set: {model.branches: [L, M]}}            # E3
+  e7_only_semantic:    {family: afhe, use: [staged], set: {model.branches: [L]}}                    # H17 lattice: one expert plus the prior
+  e7_only_sequential:  {family: afhe, use: [staged], set: {model.branches: [M]}}
+  e7_only_graph:       {family: afhe, use: [staged], set: {model.branches: [G]}}
+  afhe_frac25:         {family: afhe, use: [staged], set: {train.user_frac: 0.25}}                  # H14 / AO27: data scale
+  afhe_frac50:         {family: afhe, use: [staged], set: {train.user_frac: 0.5}}
   e4_no_prior:         {family: afhe, use: [staged], set: {model.prior: false}}                # E4
   e5_standard_graph:   {family: afhe, use: [staged], set: {model.graph: standard}}            # E5
   x1_gru_encoder:      {family: afhe, use: [staged], set: {model.encoder: gru}}                # X1
@@ -431,3 +449,5 @@ variants:
   ao19_cosine:       {family: acc, use: [accuracy_only], set: {model.gate: user, model.seq_score: cosine}}              # AO19
   ao20_free_bias:    {family: acc, use: [accuracy_only], set: {model.gate: user, model.item_bias: free}}                # AO20
   ao20_count_prior:  {family: acc, use: [accuracy_only], set: {model.gate: user, model.item_bias: count}}               # AO20
+  ao27_acc_frac25:     {family: acc, use: [accuracy_only], set: {model.gate: user, train.user_frac: 0.25}}   # AO27: accuracy versus training-data size
+  ao27_acc_frac50:     {family: acc, use: [accuracy_only], set: {model.gate: user, train.user_frac: 0.5}}

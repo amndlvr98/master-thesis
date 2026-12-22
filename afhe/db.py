@@ -51,6 +51,11 @@ MIGRATIONS = [
     """
     ALTER TABLE tests ADD COLUMN p_bh REAL;
     CREATE TABLE refit_models(run_id INTEGER PRIMARY KEY, bytes INTEGER, data BLOB);
+    CREATE TABLE routing(data_id TEXT, run_id INTEGER, model TEXT, expert TEXT, auc REAL, n INTEGER);
+    CREATE TABLE knockout(data_id TEXT, run_id INTEGER, model TEXT, expert TEXT, spearman REAL, mean_drop REAL, n INTEGER);
+    CREATE TABLE degradation(data_id TEXT, run_id INTEGER, model TEXT, mode TEXT, segment TEXT, metric TEXT, value REAL);
+    CREATE TABLE shrinkage(data_id TEXT, run_id INTEGER, grp TEXT, key TEXT, value REAL);
+    CREATE TABLE taxonomy(data_id TEXT, model TEXT, cls TEXT, share REAL, n INTEGER);
     CREATE TABLE diagnostics(step TEXT, item TEXT, value REAL, status TEXT, detail TEXT, data_id TEXT);
     CREATE TABLE dominance(model TEXT, other TEXT, d_all REAL, lo_all REAL, d_sparse REAL, lo_sparse REAL, dominates INTEGER, data_id TEXT);
     CREATE TABLE strata(model TEXT, kind TEXT, key INTEGER, metric TEXT, value REAL, n INTEGER, data_id TEXT);

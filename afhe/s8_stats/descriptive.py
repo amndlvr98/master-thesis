@@ -41,6 +41,25 @@ def strata(ev, models):
     return rows
 
 
+def taxonomy(ev, models):
+    """Where the misses of a model come from (thesis 7.18). Among the test targets ranked below 10 by the fused model, the first class that applies:
+    unrecoverable (no available expert ranks the target within the top 1,000), routing failure (an expert ranks it within the top 50, the fusion does not),
+    cold target outranked by warm items, short item text (below the 25th percentile of text length), other. -> [(model, class, share, n misses)]."""
+    from ..constants import BRANCHES, COLLABORATIVE
+    rows, short = [], ev.data.ntok[ev.target] <= np.quantile(ev.data.ntok[1:], 0.25)
+    for v in models:
+        experts, fused = [ev.ranks(v, f"@{k}") for k in BRANCHES], ev.ranks(v)
+        if fused is None or any(e is None for e in experts):
+            continue
+        ex = np.stack([e[1] for e in experts], -1)
+        ex[..., BRANCHES.index(COLLABORATIVE)] = np.where(ev.cold_target, np.inf, ex[..., BRANCHES.index(COLLABORATIVE)])
+        best, miss = ex.min(-1), fused[1] >= 10
+        cls = np.select([best >= 1000, best < 50, ev.cold_target, short], ["unrecoverable", "routing failure", "cold outranked by warm", "short text"], "other")
+        total = int(miss.sum())
+        rows += [(v, c, float(((cls == c) & miss).sum() / max(total, 1)), total) for c in ("unrecoverable", "routing failure", "cold outranked by warm", "short text", "other")]
+    return rows
+
+
 def seed_noise(ev):
     """Coefficient of variation (%) of the overall test NDCG@10 over the seeds of each baseline and of afhe; thesis 7.15: the margin must exceed twice this."""
     cv = {}

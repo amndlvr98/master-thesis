@@ -64,6 +64,12 @@ class Evidence:
             self._metrics[(name, metric)] = None if r is None else np.stack([per_user(x, metric[5:] if cold else metric) for x in r[1]])
         return self._metrics[(name, metric)]
 
+    def scalar(self, name, segment, metric, split="test"):
+        """Mean over seeds of a stored metric row of a model or view (exposure, coverage ...); None when missing."""
+        variant, suffix = view(name)
+        return self.db.scalar("SELECT AVG(m.value) FROM metrics m JOIN runs r ON r.id = m.run_id WHERE r.variant=? AND r.kind='final' AND r.status='done' AND r.data_id=? "
+                              "AND m.split=? AND m.segment=? AND m.metric=?", (variant, self.data.id, f"{split}{suffix}", segment, metric))
+
     def baseline_pool(self):
         """Plain baselines and their +P / +C / +B views that were evaluated: the candidates of every 'strongest baseline'."""
         S = self.cfg.stats
