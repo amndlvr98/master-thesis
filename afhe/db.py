@@ -133,7 +133,13 @@ class Db:
             result = dst.execute("PRAGMA integrity_check").fetchone()[0]
             if result != "ok":
                 raise sqlite3.DatabaseError(f"backup integrity_check failed: {result}")
-        finally:
+        except BaseException:
+            dst.close()
+            src.close()
+            if os.path.exists(temp):
+                os.remove(temp)
+            raise
+        else:
             dst.close()
             src.close()
         os.replace(temp, target)
