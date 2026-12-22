@@ -184,6 +184,10 @@ class Db:
             path = self.backup_to(self._backup_directory, keep=self._backup_keep)
             print(f"[afhe] final verified database backup: {path}", flush=True)
 
+        def close(self):
+        """Close the SQLite connection."""
+        self.con.close()
+
     # ---- config snapshots
     def save_config(self, cfg):
         blob = json.dumps({k: v for k, v in cfg.items() if k != "paths"}, sort_keys=True, default=str)
