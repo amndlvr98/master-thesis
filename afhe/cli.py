@@ -185,6 +185,8 @@ def main(argv=None):
                 log.error(str(e))
                 sys.exit(1)
     finally:
-        if getattr(db, "_backup_stop", None) is not None:
-            db.stop_auto_backup(final=True)
-        db.close()
+        try:
+            if getattr(db, "_backup_stop", None) is not None:
+                db.stop_auto_backup(final=True)
+        finally:
+            db.close()
