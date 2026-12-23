@@ -113,6 +113,7 @@ def post(db, cfg):
     assert db.scalar("SELECT COUNT(*) FROM routing") > 0 and db.scalar("SELECT COUNT(*) FROM knockout") > 0, "routing / knock-out analyses missing"
     assert db.scalar("SELECT COUNT(*) FROM degradation") > 0 and db.scalar("SELECT COUNT(*) FROM shrinkage") > 0, "text degradation / shrinkage missing"
     assert db.scalar("SELECT COUNT(*) FROM taxonomy") > 0, "error taxonomy missing"
+    assert db.scalar("SELECT COUNT(*) FROM winmatrix") > 0 and db.scalar("SELECT COUNT(*) FROM tournament WHERE top_tier=1") > 0, "accuracy tournament missing"
     assert db.scalar("SELECT COUNT(*) FROM gate WHERE grp='segment'") > 0, "no gate statistics"
     assert db.scalar("SELECT COUNT(*) FROM efficiency") == len(VARIANTS), "efficiency missing for some variants"
     assert db.scalar("SELECT COUNT(*) FROM hypotheses") == 23, "hypotheses missing"

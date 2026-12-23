@@ -16,7 +16,7 @@ from .config import flat
 
 SEG = ("head", "mid", "tail", "few", "cold")
 BASELINES = ("popularity", "knn", "prior", "gru4rec", "gru4rec_text", "sasrec", "sasrec_text", "lightgcn", "content_only", "concat_fusion", "f2_additive", "f4_concat_avail", "proto")
-NAV = (("summary", "Summary"), ("pipeline", "Pipeline"), ("data", "Data"), ("results", "Results"), ("evidence", "Evidence"), ("ablations", "Ablations"), ("operating", "Operating point"), ("diagnostics", "Diagnostics"),
+NAV = (("summary", "Summary"), ("pipeline", "Pipeline"), ("data", "Data"), ("results", "Results"), ("evidence", "Evidence"), ("ablations", "Ablations"), ("operating", "Operating point"), ("accuracy", "Accuracy track"), ("diagnostics", "Diagnostics"),
        ("gate", "Gate"), ("training", "Training"), ("efficiency", "Efficiency"), ("models", "Models"), ("logs", "Logs"), ("config", "Configuration"))
 CSS = """
 :root{--ground:#F4F6F8;--ink:#17212B;--slate:#5C6B7A;--line:#D5DCE3;--pos:#1F6FB5;--neg:#C4571A;--head:"Bahnschrift","DIN Alternate","Avenir Next","Segoe UI",system-ui,sans-serif;--body:"Segoe UI",system-ui,-apple-system,sans-serif}
@@ -596,6 +596,37 @@ class Report:
         body = [[v, len(values.get((v, "all"), [])), cell(values.get((v, "all"))), cell(values.get((v, "sparse")))] for v in models]
         return "<h3>Seed variation</h3>" + self.table("Seeds", ["Model", "Final runs", "NDCG@10 (mean +- sd)", "Sparse Recall@50 (mean +- sd)"], body) if body else ""
 
+    def accuracy(self):
+        """Accuracy track (thesis 8.5): tournament, win matrix, accuracy-cost frontier, future-window precision."""
+        out, d = ["<h2 id=accuracy>Accuracy track</h2>"], (self.data_id,)
+        rows = self.q("SELECT model, copeland, bt, bt_lo, bt_hi, mean_rank, top_tier FROM tournament WHERE data_id=? ORDER BY copeland DESC, bt DESC", d)
+        if not rows:
+            return "".join(out) + "<p>No tournament yet. It needs evaluated runs of the models in <code>stats.tournament_models</code> and <code>python -m afhe stats</code>.</p>"
+        out.append("<p class=sub>Overall NDCG@10. Copeland = significant wins minus losses (paired bootstrap, Holm over all pairs). Bradley-Terry = strength from seed-level wins (interval: bootstrap over seeds). "
+                   "Top tier = the best model and every model not significantly worse than it.</p>")
+        out.append(self.table("Tournament", ["Model", "Copeland", "Bradley-Terry (95% interval)", "Mean rank over metrics", "Top tier"],
+                              [[x["model"], f'{x["copeland"]:+.0f}', f'{x["bt"]:.2f} [{x["bt_lo"]:.2f}, {x["bt_hi"]:.2f}]', f'{x["mean_rank"]:.1f}', verdict("met" if x["top_tier"] else "")] for x in rows]))
+        win = self.q("SELECT model, other, diff, outcome FROM winmatrix WHERE data_id=?", d)
+        names, big = [x["model"] for x in rows], max((abs(w["diff"]) for w in win), default=1e-9)
+        cell = {(w["model"], w["other"]): w for w in win}
+        out.append("<h3>Win matrix</h3><p class=sub>Row minus column, overall NDCG@10; blue = the row model is better, orange = worse; bold = significant after Holm.</p>")
+        out.append(self.table("Win matrix", ["Model", *names], [[m, *[("" if m == o else {"t": f'{cell[(m, o)]["diff"]:+.3f}', "div": cell[(m, o)]["diff"] / big, "best": cell[(m, o)]["outcome"] != "tie"}) for o in names]] for m in names]))
+        cost = self.q("SELECT r.variant, AVG(r.seconds) s, AVG(r.n_params) n, AVG(m.value) v FROM runs r JOIN metrics m ON m.run_id = r.id WHERE r.kind='final' AND r.data_id=? AND m.split='test' "
+                      "AND m.segment='all' AND m.metric='ndcg@10' GROUP BY r.variant", d)
+        front = {c["variant"] for c in cost if not any(o["v"] >= c["v"] and o["s"] <= c["s"] and (o["v"] > c["v"] or o["s"] < c["s"]) for o in cost)}
+        out.append("<h3>Accuracy against cost</h3><p class=sub>Training time and parameters of the final runs; marked = Pareto-optimal (no model is both more accurate and faster to train).</p>")
+        out.append(self.table("Accuracy and cost", ["Model", "NDCG@10", "Training seconds", "Parameters", "Pareto-optimal"],
+                              [[c["variant"], f4(c["v"]), f'{c["s"]:.0f}', f'{c["n"]:,.0f}', verdict("met" if c["variant"] in front else "")] for c in sorted(cost, key=lambda c: -c["v"])]))
+        sets = self.q("SELECT r.variant, m.metric, AVG(m.value) v FROM metrics m JOIN runs r ON r.id = m.run_id WHERE m.split='test' AND m.metric LIKE 'set_%' AND r.data_id=? GROUP BY r.variant, m.metric", d)
+        if sets:
+            by = {}
+            for x in sets:
+                by.setdefault(x["variant"], {})[x["metric"]] = x["v"]
+            cols = [f"set_{n}@10" for n in ("precision", "recall", "map", "ndcg")]
+            out.append("<h3>Future-window protocol</h3><p class=sub>The targets are the distinct items of the next W interactions (protocol s4); top-10 lists.</p>")
+            out.append(self.table("Future window", ["Model", "Precision@10", "Recall@10", "MAP@10", "NDCG@10"], [[v, *[f4(m.get(c)) for c in cols]] for v, m in sorted(by.items(), key=lambda x: -(x[1].get(cols[0]) or 0))]))
+        return "".join(out)
+
     def diagnostics(self):
         out = ["<h2 id=diagnostics>Diagnostic phase</h2>"]
         rows = self.q("SELECT step, item, value, status, detail FROM diagnostics WHERE data_id=? ORDER BY step, rowid", (self.data_id,))
@@ -693,7 +724,7 @@ class Report:
 
     # ------------------------------------------------------------------ page
     def page(self):
-        parts = [self.summary(), self.pipeline(), self.data_section(), self.results(), self.evidence(), self.ablations(), self.operating(), self.diagnostics(), self.gate(), self.training(), self.efficiency(), self.models(), self.logs(), self.config()]
+        parts = [self.summary(), self.pipeline(), self.data_section(), self.results(), self.evidence(), self.ablations(), self.operating(), self.accuracy(), self.diagnostics(), self.gate(), self.training(), self.efficiency(), self.models(), self.logs(), self.config()]
         parts[0] = '<section id="summary">' + parts[0] + "</section>"
         stages = "".join(f'<div><span>{s}</span><span>{(self.db.stage_get(s) or {"status": "-"})["status"]}</span></div>' for s in STAGE_ORDER)
         nav = "".join(f'<a href="#{a}">{b}</a>' for a, b in NAV)

@@ -265,6 +265,8 @@ stats:
   delta_guard: 0.10       # margin of the Head and Mid non-inferiority guardrails (looser than delta_rel: these segments have fewer targets)
   delta_rel: 0.03         # non-inferiority margin (thesis 7.15: 3% relative; must exceed twice the seed standard deviation, appendix C): allowed relative NDCG@10 loss overall (fix it BEFORE looking at test results)
   best_baseline_from: [popularity, knn, prior, gru4rec, sasrec, sasrec_text, lightgcn, content_only, concat_fusion, f2_additive, f4_concat_avail, coldgen, tailctx, unisrec_style_text, unisrec_style_id]   # pool for P1-P3 (plain models)
+  tournament_models: [popularity, gru4rec, sasrec, sasrec_text, lightgcn, content_only, concat_fusion, f2_additive, afhe_acc, acc_no_text, acc_no_graph, acc_equal_gate,
+                      ao8_global_weights, ao14_staged, afhe]   # accuracy track (8.5): win matrix, Copeland, Bradley-Terry, top tier on overall NDCG@10
   taxonomy_models: [afhe, g3_rule_gate, g5_insample_gate]   # error taxonomy of the misses (needs single-expert ranks)
   rule_gate: g3_rule_gate # P4 / H7: the count-rule gate the learned gate is compared with (routing regret)
   p4_segment: sparse      # target subset of P4
