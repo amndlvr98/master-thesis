@@ -136,7 +136,8 @@ def _val(model, data, cfg, dev):
     """Warm / cold validation NDCG@train.select_k by full ranking (cold = target without training interactions)."""
     v, k = data.p.val, cfg.train.select_k
     r, cold = rank_instances(model, v, data, dev, cfg.eval.batch_users), data.p.segment[[t for _, _, t in v]] == COLD
-    f = lambda x: summarize(x, [k])[f"ndcg@{k}"] if len(x) else 0.0
+    key = {"ndcg": f"ndcg@{k}", "recall": f"recall@{k}", "mrr": "mrr"}[cfg.train.select]                  # OB6: the selection metric
+    f = lambda x: summarize(x, [k])[key] if len(x) else 0.0
     return {"warm": f(r[~cold]), "cold": f(r[cold])}
 
 
@@ -217,7 +218,7 @@ def fit(cfg, data, dev, seed, log=None, desc="", db=None, key=None, epochs=None,
         info["history"].append({"epoch": ep, "loss": tot / nb, "warm": v["warm"], "cold": v["cold"], "sec": time.time() - e0})
         if log:
             el = spent + time.time() - t0
-            log.info(f"epoch {ep:2d}/{E} loss {tot / nb:.4f} | val NDCG@{t.select_k} warm {v['warm']:.4f} cold {v['cold']:.4f} | {time.time() - e0:.0f}s, "
+            log.info(f"epoch {ep:2d}/{E} loss {tot / nb:.4f} | val {t.select}@{t.select_k} warm {v['warm']:.4f} cold {v['cold']:.4f} | {time.time() - e0:.0f}s, "
                      f"elapsed {fmt_time(el)}, at most {fmt_time(el / ep * (E - ep))} left")
         if not validate or v["warm"] > best["warm"]:
             best, bad, info["best_epoch"] = {**v, "state": _params(model)}, 0, ep

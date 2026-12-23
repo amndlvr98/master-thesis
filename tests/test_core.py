@@ -7,7 +7,8 @@ import pytest
 import torch
 from afhe import config as C
 from afhe.metrics import macro_weights
-from afhe.s2_protocol import Protocol, build_temporal, segment_ids, with_validation
+from afhe.metrics import set_rows
+from afhe.s2_protocol import Protocol, build_future, build_temporal, segment_ids, with_validation
 from afhe.s4_models import BIN_EDGES, Fuser, Graph, bin_of
 from afhe.s5_fuse import fold_data, item_folds
 from afhe.s7_behaviour import auc
@@ -64,6 +65,15 @@ def test_shapley_efficiency_and_symmetry():
     v = {frozenset(s): x for s, x in {"L": 1.0, "M": 1.0, "G": 0.0, "LM": 2.0, "LG": 1.0, "MG": 1.0, "LMG": 2.0}.items()}
     phi = shapley(v, "LMG", 0.0)
     assert sum(phi.values()) == pytest.approx(2.0) and phi["L"] == pytest.approx(phi["M"]) and phi["G"] == pytest.approx(0.0)
+
+
+def test_future_window_protocol_and_set_metrics():
+    seg = types.SimpleNamespace(mode="count", few_max=1, tail_max=5, mid_max=10)
+    p = build_future({1: np.arange(1, 9, dtype=np.int32)}, 8, 50, seg, 2)
+    assert [tr.tolist() for _, tr in p.train] == [[1, 2, 3, 4, 5]] and p.val[0][2] == 6 and p.test[0][1].tolist() == [1, 2, 3, 4, 5, 6] and p.test_sets == [[7, 8]]
+    rows = {m: v for _, m, v, _ in set_rows(np.array([[1, 2, 3]]), [[2, 9]], [3])}
+    assert rows["set_precision@3"] == pytest.approx(1 / 3) and rows["set_recall@3"] == pytest.approx(0.5) and rows["set_map@3"] == pytest.approx(0.25)
+    assert rows["set_ndcg@3"] == pytest.approx((1 / np.log2(3)) / (1 + 1 / np.log2(3)))
 
 
 def test_multiplicity_corrections():

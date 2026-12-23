@@ -84,7 +84,7 @@ def models(db, cfg, sets):
     db.commit()
     assert db.scalar("SELECT COUNT(*) FROM ckpt") == 0
     for r in rows:
-        print(f"  {r['variant']:17s} params {r['n_params']:>7,}  best epoch {r['best_epoch']}  val NDCG@{cfg.train.select_k} warm {r['val_warm']:.4f} cold {r['val_cold']:.4f}")
+        print(f"  {r['variant']:17s} params {r['n_params']:>7,}  best epoch {r['best_epoch']}  val {cfg.train.select}@{cfg.train.select_k} warm {r['val_warm']:.4f} cold {r['val_cold']:.4f}")
     print(f"  models trained and restored in {time.time() - t0:.0f}s")
 
 

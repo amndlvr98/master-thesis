@@ -4,6 +4,8 @@ Splits (`protocol.split`) and item segments from TRAINING counts. Stored in `ite
       their interactions are removed from training; test-cold items are never validation targets
   s2  organic new-item split: global time cutoffs; items whose first interaction is after the training cutoff are genuinely new (zero training count = Cold)
   s3  the same temporal split without a new-item focus: targets of items unseen at the training cutoff are dropped (leakage sensitivity)
+  s4  future-window protocol of the accuracy track (8.4): training = all but the last W + 1 items, validation target = the item before the window, test targets = the
+      SET of the last W items (Precision / Recall / MAP / NDCG with set targets); no held-out cold items
   * cold items may appear inside test/validation input histories (represented by text evidence only)"""
 import time
 from dataclasses import dataclass, replace
@@ -27,6 +29,7 @@ class Protocol:
     ucount: np.ndarray   # training interactions per user
     segment: np.ndarray  # int8 segment id per item
     role: np.ndarray     # int8 role id per item
+    test_sets: list = None   # split s4 only: the distinct target items of the future window of every test user (test[i] holds the first one)
 
 
 def split_roles(n_items, cold_frac, val_cold_frac, seed):
@@ -86,12 +89,34 @@ def build_temporal(rows, n_items, L, seg, split, q_val, q_test):
     return Protocol(int(users.max()), n_items, train, val, test, counts, ucount, segment_ids(counts, seg), np.zeros(n_items + 1, np.int8))
 
 
+def build_future(seqs, n_items, L, seg, W):
+    """S4 (thesis 8.4): the test targets of a user are the distinct items of the last W interactions; training stops before the validation target so that no
+    window item is seen. Users with fewer than W + 3 interactions are skipped. test[i] carries the first window item (single-target metrics), test_sets[i] the set."""
+    train, val, test, sets, trs, ucount = [], [], [], [], [], np.zeros(max(seqs) + 1, np.int64)
+    for u, s in seqs.items():
+        if len(s) < W + 3:
+            continue
+        tr = s[:-(W + 1)]
+        trs.append(tr)
+        ucount[u] = len(tr)
+        if len(tr) >= 2:
+            train.append((u, tr))
+        val.append((u, tr[-L:], int(s[-(W + 1)])))
+        targets = list(dict.fromkeys(int(i) for i in s[-W:]))
+        test.append((u, s[:-W][-L:], targets[0]))
+        sets.append(targets)
+    counts = np.bincount(np.concatenate(trs), minlength=n_items + 1).astype(np.int64)
+    return Protocol(len(seqs), n_items, train, val, test, counts, ucount, segment_ids(counts, seg), np.zeros(n_items + 1, np.int8), sets)
+
+
 def make_protocol(db, cfg, role=None):
     """The protocol of cfg.protocol.split. s1 draws the held-out cold items (or takes `role`, the stored ones); s2 / s3 are deterministic."""
     P, n = cfg.protocol, db.scalar("SELECT MAX(item) FROM items")
     if P.split == "s1":
         role = split_roles(n, P.cold_frac, P.val_cold_frac, cfg.seed) if role is None else role
         return build_protocol(load_sequences(db), role, n, P.max_seq_len, P.segments)
+    if P.split == "s4":
+        return build_future(load_sequences(db), n, P.max_seq_len, P.segments, P.future_window)
     return build_temporal(load_interactions(db), n, P.max_seq_len, P.segments, P.split, P.val_quantile, P.test_quantile)
 
 

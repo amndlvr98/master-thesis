@@ -57,7 +57,8 @@ data:
 # STAGE 2  protocol  (thesis 6.2-6.4)       python -m afhe protocol
 # ------------------------------------------------------------------------------------------------------
 protocol:
-  split: s1               # s1 = per-user leave-one-out with random cold items | s2 = organic new-item split (global time cutoffs) | s3 = temporal split, new-item targets dropped (6.3)
+  future_window: 5        # s4: the test targets are the distinct items of the last W interactions
+  split: s1               # s4 = future-window protocol of the accuracy track (set targets: Precision / Recall / MAP / NDCG)  |  s1 = per-user leave-one-out with random cold items | s2 = organic new-item split (global time cutoffs) | s3 = temporal split, new-item targets dropped (6.3)
   val_quantile: 0.80      # s2 / s3: training = interactions up to this quantile of all times; validation target = a user's first interaction up to test_quantile
   test_quantile: 0.90     # s2 / s3: test target = a user's first interaction after this quantile
   max_seq_len: 50         # history length given to the models
@@ -140,6 +141,7 @@ train:
                           # tuning, gamma* and every strongest-baseline choice use the pre-refit models. false = evaluate the validation-selected models (halves the cost)
   gen_weight: 1.0         # baselines coldgen / tailctx: weight of the distillation loss that teaches the generator the behavioural embeddings
   user_frac: 1.0          # data-scale study (AO27, H14): train on this random share of the users' sequences; validation and test stay the same
+  select: ndcg            # selection metric on validation: ndcg | recall | mrr (OB6; thesis 7.9: NDCG@20, accuracy track 8.2: NDCG@10)
   select_k: 20            # cut-off of the validation NDCG used for early stopping, model selection and tuning (thesis 7.9: NDCG@20)
   loss: full              # full = softmax over ALL training items (thesis 7.9, every model) | sampled = positive + n_neg negatives (ablation L1)
   logq: false             # sampled loss only: subtract log q(item), the sampling probability, from the negative logits (ablation L1: sampled + logQ)
@@ -277,6 +279,14 @@ report:
 #  PART B  PROFILES      "section.option: value" overrides of Part A
 # ======================================================================================================
 profiles:
+  accuracy:               # accuracy-only track (thesis 8.2, protocol S0): per-user leave-one-out, NO held-out cold items, selection on validation NDCG@10 over all targets
+    protocol.cold_frac: 0.0
+    protocol.val_cold_frac: 0.0
+    train.select_k: 10
+    protocol.min_items: 0
+    protocol.min_targets: 0
+  accuracy_future:        # ... with the future-window protocol (precision): use with the accuracy profile, e.g. --profile cpu+accuracy+accuracy_future
+    protocol.split: s4
   split_s2:               # organic new-item split on whatever data set the other profiles select
     protocol.split: s2
   split_s3:               # temporal split without a new-item focus (leakage sensitivity)

@@ -15,7 +15,7 @@ from .constants import COLD, SPARSE_IDS
 from .config import fingerprint
 from .data import load_data
 from .db import from_blob, to_blob
-from .metrics import exposure_rows, hit_rows, macro_weights, metric_rows, per_user, pool_rows, rank_instances, segment_masks
+from .metrics import exposure_rows, hit_rows, macro_weights, metric_rows, per_user, pool_rows, rank_instances, segment_masks, set_rows
 from .progress import bar, fmt_time
 from .s4_models import Adjust
 from .s5_train import has_refit, restore
@@ -57,6 +57,8 @@ class Ev:
         rows = metric_rows(ranks, self.seg[split], ks, p.n_items) + cwp + self.loglik_rows(ll, split, key)
         if full:
             rows += exposure_rows(tops, p.counts, p.segment, p.n_items, ks) + hit_rows(tops, self.tgt[split], p.segment, ks)
+            if split == "test" and p.test_sets:                      # future-window protocol: set targets (thesis 8.4)
+                rows += set_rows(tops, [p.test_sets[i] for i in self.idx["test"]], [5, 10, 20])
         return rows, cold, {"": ranks, "@cold": pr["cold"], **{f"@{k}": x for k, x in ex.items()}}
 
     def store(self, rid, split, rows, cold, arrays):

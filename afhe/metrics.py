@@ -135,6 +135,23 @@ def macro_weights(seg_ids):
     return w
 
 
+def set_rows(tops, sets, ks):
+    """Future-window metrics (thesis 8.4): the targets of a user are a SET of items; Precision@K, Recall@K, MAP@K and NDCG@K of the user's top-K list, averaged over users."""
+    rows = []
+    for k in ks:
+        acc = {"precision": [], "recall": [], "map": [], "ndcg": []}
+        for top, items in zip(tops[:, :k], sets):
+            target = set(items)
+            hit = np.fromiter((i in target for i in top), bool, k)
+            ideal = min(len(target), k)
+            acc["precision"].append(hit.sum() / k)
+            acc["recall"].append(hit.sum() / len(target))
+            acc["map"].append(float((np.cumsum(hit) / np.arange(1, k + 1) * hit).sum() / ideal))
+            acc["ndcg"].append(float((hit / np.log2(np.arange(k) + 2)).sum() / (1 / np.log2(np.arange(ideal) + 2)).sum()))
+        rows += [("all", f"set_{name}@{k}", float(np.mean(v)), len(v)) for name, v in acc.items()]
+    return rows
+
+
 def pool_rows(r_cold, r_warm, seg_ids, ks, n_cold, n_warm):
     """Cold targets ranked among the cold items only (6.5): metrics + MPR -> `cold_rows`; cold-to-warm ranking probability (CWP, 7.14: the share of warm
     candidates a cold target outranks, 0.5 = chance) -> `cwp_rows`."""

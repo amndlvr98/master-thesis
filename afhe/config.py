@@ -106,7 +106,7 @@ def validate(cfg):
     assert d.text_fields and not bad, f"data.text_fields {bad} not allowed; use a subset of {TEXT_FIELDS}"
     assert all(f in d.max_chars for f in d.text_fields), "data.max_chars needs an entry for every text field"
     assert p.max_seq_len >= 2 and 0 <= p.cold_frac < 1 and 0 <= p.val_cold_frac < 1 and p.cold_frac + p.val_cold_frac < 1, "protocol fractions invalid"
-    assert p.split in ("s1", "s2", "s3") and 0 < p.val_quantile < p.test_quantile < 1, "protocol.split s1 | s2 | s3; 0 < val_quantile < test_quantile < 1"
+    assert p.split in ("s1", "s2", "s3", "s4") and 0 < p.val_quantile < p.test_quantile < 1 and p.future_window >= 1, "protocol.split s1 | s2 | s3 | s4; 0 < val_quantile < test_quantile < 1; future_window >= 1"
     s = p.segments
     assert s.mode in ("mass", "count"), f"protocol.segments.mode={s.mode!r} (mass | count)"
     assert 0 < s.few_max < s.tail_max < s.mid_max, "protocol.segments must satisfy 0 < few_max < tail_max < mid_max"
@@ -125,6 +125,7 @@ def validate(cfg):
     for v, names in cfg.eval.adjust.items():
         assert v in ("p", "c", "b"), f"eval.adjust.{v}: views are p, c, b"
     assert m.cold_history in ("content", "drop", "unknown") and cfg.fuse.user_summary in ("state", "text"), "model.cold_history / fuse.user_summary invalid"
+    assert t.select in ("ndcg", "recall", "mrr"), f"train.select={t.select!r}"
     assert t.select_k >= 1 and not (t.logq and t.loss != "sampled"), "train.select_k >= 1; train.logq needs train.loss: sampled"
     assert 0 <= m.expert_dropout < 1, "model.expert_dropout in [0, 1)"
     assert cfg.data.source in ("amazon", "csv") and (cfg.data.source == "amazon" or (cfg.data.csv.interactions and cfg.data.csv.items)), "data.source amazon | csv (csv needs data.csv.interactions and data.csv.items)"
