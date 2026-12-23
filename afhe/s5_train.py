@@ -105,8 +105,13 @@ class Negatives:
 def _loss(score, parts, cfg, target, mask):
     """Cross-entropy of the fused score (+ auxiliary branch losses, gate entropy). mask hides items that are not training items (full softmax)."""
     t = cfg.train
-    ce = lambda x: F.cross_entropy(x if mask is None else x.masked_fill(mask, float("-inf")), target)
-    loss = ce(score)
+    ce = lambda x: F.cross_entropy(x if mask is None else x.masked_fill(mask, float("-inf")), target, label_smoothing=t.label_smoothing)
+    if t.loss == "bpr":                                   # OB1 / AO18: pairwise ranking loss against the sampled negatives (column 0 = the positive)
+        loss = -F.logsigmoid(score[:, :1] - score[:, 1:]).mean()
+    elif t.loss == "bce":                                 # pointwise: positive vs sampled negatives
+        loss = -(F.logsigmoid(score[:, 0]).mean() + F.logsigmoid(-score[:, 1:]).mean())
+    else:
+        loss = ce(score)
     if cfg.family in ("afhe", "proto", "acc") and parts is not None and parts["g"] is not None:
         if t.lambda_aux > 0:
             loss = loss + t.lambda_aux * sum(ce(s) for s in parts["S"])

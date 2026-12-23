@@ -83,8 +83,9 @@ class Ev:
                     out.append((w, name, "recall@50", float((r[m] < 50).mean())))
         return out
 
-    def operate(self, model, ref):
-        """The operating-point rule (7.10) on validation -> (w*, feasible, frontier rows, per-weight validation ranks)."""
+    def operate(self, model, ref, accuracy=False):
+        """The operating-point rule (7.10) on validation -> (w*, feasible, frontier rows, per-weight validation ranks).
+        accuracy=True (accuracy track, AO6 / PP2): the strength that maximises overall validation NDCG@10, no constraint."""
         cfg = self.cfg
         ws, B, delta, alpha = cfg.eval.gammas, cfg.eval.gamma_bootstrap, cfg.stats.delta_rel, cfg.stats.alpha
         R = rank_instances(model, self.inst["val"], self.data, self.dev, cfg.eval.batch_users, ws=ws)
@@ -101,6 +102,10 @@ class Ev:
         sparse, best = np.isin(seg, SPARSE_IDS), None
         for w in ws:
             u = per_user(R[w], "ndcg@10")
+            if accuracy:
+                if best is None or float(u.mean()) > best[1]:
+                    best = (w, float(u.mean()))
+                continue
             ok = min(lower(u, ref), lower(u * wm, ref * wm)) >= -delta
             sp = float((R[w][sparse] < 50).mean()) if sparse.any() else 0.0
             if ok and (best is None or sp > best[1]):
@@ -169,7 +174,7 @@ def run(cfg, db, log, force=False):
                 continue
             e0, tag = time.time(), f"{r['variant']}{'+' + view.upper() if view else ''} s{r['seed']}"
             if hasattr(m, "decomp"):
-                w, ok, vrows, _ = ev.operate(m, ref)
+                w, ok, vrows, _ = ev.operate(m, ref, r["variant"] in cfg.eval.accuracy_gamma)
                 m.set_w(w)
                 m_test.set_w(w)
                 trows = ev.grid_rows(rank_instances(m_test, ev.inst["test"], data, dev, cfg.eval.batch_users, ws=cfg.eval.gammas), "test")

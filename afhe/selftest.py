@@ -53,7 +53,9 @@ VARIANTS = ["popularity", "knn", "prior", "gru4rec", "sasrec", "sasrec_text", "l
             "r2_hard_switch", "e1_no_semantic", "e3_no_graph", "e4_no_prior", "e5_standard_graph", "afhe_acc", "acc_no_text", "acc_equal_gate", "ao8_global_weights",
             "ao14_staged", "ao19_cosine", "ao20_free_bias", "ao20_count_prior", "r3_fixed_kappa", "r5_cold_drop", "r5_cold_unknown", "pr2_prior_no_content",
             "g6_random_mask", "g11_text_summary", "l1_sasrec_logq", "f12_poe", "f15_hard_routing", "f1_concat_no_graph", "f9_concat_dropout", "f3_gated_sum",
-            "e7_only_graph", "afhe_frac50", "concat_frac25", "f1_concat_only_text", "coldgen", "tailctx", "unisrec_style_text", "unisrec_style_id"]
+            "e7_only_graph", "afhe_frac50", "concat_frac25", "f1_concat_only_text", "coldgen", "tailctx", "unisrec_style_text", "unisrec_style_id",
+            "ao6_acc_prior", "ao9_acc_content_gate", "ao11_acc_stop_grad", "ao12_acc_prob_mixture", "ao16_acc_dropout30", "ao18_acc_bpr", "ao18_acc_label_smoothing",
+            "ao25_early_fusion_only", "ao26_no_whiten", "ao24_layers0"]
 
 
 def models(db, cfg, sets):

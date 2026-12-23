@@ -38,13 +38,13 @@ class JointNet(EvidenceTables):
         Dt, n = data.T.shape[1], p.n_items
         assert d <= Dt, f"model.d_f={d} must not exceed the text-embedding dimension {Dt}"
         self.ib = m.item_bias
-        seq_in = "id_text" if self.concat else (m.seq_input if cfg.family in ("afhe", "proto", "seq") else "id")
+        seq_in = "id_text" if self.concat else (m.seq_input if cfg.family in ("afhe", "proto", "seq") or "model.seq_input" in cfg["pinned"] else "id")   # acc: text only in the S expert unless pinned (AO25)
         self.needs_seq = self.concat or any(k in K for k in (SEMANTIC, SEQUENTIAL))
         self.use_id_seq = self.needs_seq and seq_in in ("id_text", "id")
         self.use_text_seq = self.needs_seq and seq_in in ("id_text", "text")
         self.P = nn.Linear(Dt, d) if (SEMANTIC in K or self.use_text_seq or self.concat) else None
         if self.P is not None:
-            pca_init(self.P, torch.from_numpy(np.asarray(data.T[p.counts > 0], dtype=np.float32)))  # fitted on TRAINING items only
+            pca_init(self.P, torch.from_numpy(np.asarray(data.T[p.counts > 0], dtype=np.float32)), m.whiten)  # fitted on TRAINING items only (AO26: whitening on / off)
         self.id = nn.Embedding(n + 1, d, padding_idx=0) if (SEQUENTIAL in K or self.use_id_seq or self.concat) else None
         if self.id is not None:
             nn.init.normal_(self.id.weight, std=0.1)
@@ -65,6 +65,7 @@ class JointNet(EvidenceTables):
                 self.psi_u = nn.Linear(d, m.psi_dim)
             if self.gate_mode == "content":
                 self.psi_i = nn.Linear(Dt, m.psi_dim)
+        self.stop_grad = bool(m.stop_grad_experts)                        # AO11: the gate trains on frozen copies of the expert scores
         self.cat_op, self.cat_avail, self.expert_dropout = m.concat_op, bool(m.concat_avail), m.expert_dropout   # fusion family: F2 mean, F4 + availability inputs, F9 expert dropout
         self.Wa = nn.Linear(d, 2) if self.concat and self.cat_avail else None
         self.bias = nn.Parameter(torch.zeros(n + 1)) if self.ib == "free" else None                   # accuracy track AO20: free per-item bias ...
@@ -93,7 +94,13 @@ class JointNet(EvidenceTables):
             if mode == "content":
                 feats += [torch.stack([s.detach() for s in S], -1), per_item(self.psi_i(self.T), cand, B), self.psi_u(hu).unsqueeze(1).expand(B, C, -1)]
             g = torch.softmax(self.gate_mlp(torch.cat(feats, -1)), -1)
-        return self.floor + (1 - K * self.floor) * g
+        g = self.floor + (1 - K * self.floor) * g
+        if self.training and self.expert_dropout > 0 and K > 1:            # AO16: one random expert may be dropped per example; the weights are renormalised
+            keep = (torch.rand(B, 1, K, device=g.device) >= self.expert_dropout).float()
+            keep.scatter_(2, torch.randint(K, (B, 1, 1), device=g.device), 1.0)
+            g = g * keep
+            g = g / g.sum(-1, keepdim=True)
+        return g
 
     def forward(self, users, hist, cand=None, step=None):
         score, parts = self._fused_score(users, hist, cand, step)
@@ -156,4 +163,6 @@ class JointNet(EvidenceTables):
                 v = q[:, None, :] * (E[1:][None].expand(B, -1, -1) if cand is None else E[cand])
                 z = z + g[..., j:j + 1] * (v if mk is None else v * per_item(mk, cand, B).unsqueeze(-1))
             return (z * self.readout).sum(-1), {"S": S, "g": g}
-        return (g * torch.stack(S, -1)).sum(-1), {"S": S, "g": g}
+        if self.fusion == "probability":     # AO12: mixture in probability space p = sum_k g_k softmax(s_k), returned as log p
+            return torch.log((g * torch.stack([torch.softmax(s, 1) for s in S], -1)).sum(-1) + 1e-9), {"S": S, "g": g}
+        return (g * torch.stack([s.detach() for s in S] if self.stop_grad else S, -1)).sum(-1), {"S": S, "g": g}

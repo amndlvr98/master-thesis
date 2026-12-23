@@ -123,6 +123,7 @@ model:
   tail_threshold: 20      # family tailctx: items with fewer training interactions get an embedding inferred from their contexts (CITIES style)
   n_adaptors: 4           # family unisrec: experts of the text adaptor
   unisrec_id: false       # family unisrec: add an ID embedding (transductive setting)
+  stop_grad_experts: false  # joint gated models: the gate sees frozen copies of the expert scores (AO11; needs train.lambda_aux > 0 for the experts to learn)
   expert_dropout: 0.0     # family concat: probability that a whole expert is dropped for one training step (F9)
   sasrec: {layers: 2, heads: 2}
   gru: {layers: 1}
@@ -143,7 +144,8 @@ train:
   user_frac: 1.0          # data-scale study (AO27, H14): train on this random share of the users' sequences; validation and test stay the same
   select: ndcg            # selection metric on validation: ndcg | recall | mrr (OB6; thesis 7.9: NDCG@20, accuracy track 8.2: NDCG@10)
   select_k: 20            # cut-off of the validation NDCG used for early stopping, model selection and tuning (thesis 7.9: NDCG@20)
-  loss: full              # full = softmax over ALL training items (thesis 7.9, every model) | sampled = positive + n_neg negatives (ablation L1)
+  loss: full              # full = softmax over ALL training items (thesis 7.9, every model) | sampled = positive + n_neg negatives (ablation L1) | bpr | bce (OB1 / AO18)
+  label_smoothing: 0.0    # cross-entropy label smoothing (OB1 / AO18)
   logq: false             # sampled loss only: subtract log q(item), the sampling probability, from the negative logits (ablation L1: sampled + logQ)
   n_neg: 100              # negatives per positive (loss: sampled)
   neg_uniform_mix: 0.5    # share of uniform negatives; the rest is stratified over popularity segments
@@ -163,6 +165,7 @@ train:
              x1_gru_encoder, r3_fixed_kappa, r4_no_dropout, r5_cold_drop, r5_cold_unknown, pr2_prior_no_content, e6_message50, e6_message90, e6_layers1,
              e6_layers3, x3_no_whiten, g6_random_mask, g11_text_summary, l1_sasrec_sampled, l1_sasrec_logq, f1_concat_no_seq, f1_concat_only_text, f1_concat_only_seq, f1_concat_only_graph,
              concat_frac25, concat_frac50, e7_only_semantic, e7_only_sequential, e7_only_graph, afhe_frac25, afhe_frac50, ao27_acc_frac25, ao27_acc_frac50,
+             ao4_acc_no_seq, ao6_acc_prior, ao7_acc_shrinkage, ao9_acc_content_gate, ao10_acc_hard_routing, ao11_acc_stop_grad, ao12_acc_prob_mixture, ao13_acc_repr_fusion, ao15_acc_aux_off, ao15_acc_aux_on, ao16_acc_dropout10, ao16_acc_dropout30, ao17_epochs15, ao17_epochs50, ao17_epochs200, ao18_acc_sampled_logq, ao18_acc_bpr, ao18_acc_label_smoothing, ao22_df32, ao22_df128, ao22_df256, ao24_layers0, ao24_layers1, ao24_layers3, ao24_edge_dropout20, ao24_edge_dropout50, ao25_early_fusion_only, ao25_both, ao26_no_whiten, ao28_no_refit,
              afhe_acc, acc_no_text, acc_no_graph, acc_equal_gate, ao8_global_weights, ao14_staged, ao19_cosine, ao20_free_bias, ao20_count_prior]
              # `python -m afhe train` trains all of them (variants without their own tuning use the hyper-parameters of their family's main model)
 tune:
@@ -196,6 +199,7 @@ fuse:
   batch_users: 16         # targets per gate batch (memory: batch x n_items x features)
   holdout: 0.2            # share of the gate targets held out for early stopping
   max_examples: 20000     # pseudo-cold targets (all folds together) / in-sample targets used to train the gate
+  count_features: true    # false: the gate does not see counts, availability strength, lambda or reliability tables (AO9)
   gamma_train: 1.0        # prior strength during gate training; the final gamma* is chosen by the operating-point rule in stage 6
   inner_folds: 3          # thesis 7.9: an inner K-fold over the gate targets (split by user) chooses the number of gate epochs; < 2 = one holdout split (`holdout`)
   user_summary: state     # psi_u = W h_u from the sequence state (thesis 7.8) | text (mean whitened history text: identical feature space for fold and final experts)
@@ -212,12 +216,13 @@ eval:
   temperatures: [0.1, 0.25, 0.5, 1.0, 2.0, 4.0]   # target log-likelihood (7.14): softmax temperature fitted per model on validation, then applied to test
   gammas: [0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0, 1.1, 1.2, 1.3, 1.4, 1.5]   # grid of the prior / item-term strength; must contain 0 (7.10)
   gamma_bootstrap: 1000   # resamples of the validation bounds in the operating-point rule
+  accuracy_gamma: [ao6_acc_prior]   # variants whose prior strength is the one with the best overall validation NDCG@10 (accuracy track), not the sparse-item rule
   prior_from: prior       # variant whose prior b is the item term of the "+P" views
   refit: true             # test evaluation with the refit models when a run has them (train.refit); validation always uses the pre-refit models
   adjust:                 # baselines that ALSO get an additive item term tuned on validation like gamma (7.12): p = "+P" prior, c = "+C" cold offset, b = "+B" count penalty
     p: [gru4rec, sasrec, sasrec_text, lightgcn, content_only, concat_fusion, f2_additive, f4_concat_avail]
     c: [sasrec_text, content_only, concat_fusion]
-    b: [sasrec, sasrec_text]
+    b: [sasrec, sasrec_text, afhe_acc]
 
 # ------------------------------------------------------------------------------------------------------
 # STAGE 7  analyze   (thesis 7.15-7.16)     python -m afhe analyze      gate analysis + efficiency
@@ -235,7 +240,7 @@ analysis:
                   f13_stacking, f14_rrf, f12_poe, f15_hard_routing]   # thesis 7.13: members share one parameter budget (+-10%); the report checks it (tune d_f to match)
   acc_fusion: [afhe_acc, acc_equal_gate, ao8_global_weights, ao14_staged, concat_fusion, f2_additive]   # H20 / H23: fusion and accuracy-only AFHE models
   acc_single: [sasrec, content_only, lightgcn, gru4rec]                                            # H20: single-evidence models
-  acc_ablations: [acc_no_text, acc_no_graph, acc_equal_gate, ao8_global_weights, ao14_staged, ao19_cosine, ao20_free_bias, ao20_count_prior]                                          # compared with afhe_acc
+  acc_ablations: [acc_no_text, acc_no_graph, acc_equal_gate, ao8_global_weights, ao4_acc_no_seq, ao6_acc_prior, ao7_acc_shrinkage, ao9_acc_content_gate, ao10_acc_hard_routing, ao11_acc_stop_grad, ao12_acc_prob_mixture, ao13_acc_repr_fusion, ao15_acc_aux_off, ao15_acc_aux_on, ao16_acc_dropout10, ao16_acc_dropout30, ao17_epochs15, ao17_epochs50, ao17_epochs200, ao18_acc_sampled_logq, ao18_acc_bpr, ao18_acc_label_smoothing, ao22_df32, ao22_df128, ao22_df256, ao24_layers0, ao24_layers1, ao24_layers3, ao24_edge_dropout20, ao24_edge_dropout50, ao25_early_fusion_only, ao25_both, ao26_no_whiten, ao28_no_refit, ao14_staged, ao19_cosine, ao20_free_bias, ao20_count_prior]                                          # compared with afhe_acc
 
 # ------------------------------------------------------------------------------------------------------
 # DIAGNOSTIC PHASE  D0-D8   (thesis 9.2)     python -m afhe diagnose      (after train + eval; the new claims are made only when D0-D3 pass)
@@ -471,3 +476,34 @@ variants:
   ao20_count_prior:  {family: acc, use: [accuracy_only], set: {model.gate: user, model.item_bias: count}}               # AO20
   ao27_acc_frac25:     {family: acc, use: [accuracy_only], set: {model.gate: user, train.user_frac: 0.25}}   # AO27: accuracy versus training-data size
   ao27_acc_frac50:     {family: acc, use: [accuracy_only], set: {model.gate: user, train.user_frac: 0.5}}
+  # ---- AO8-AO29 (thesis 8.7): how the accuracy-only family is built and trained; each is compared with afhe_acc (= AO0). AO5 = ao14_staged without prior; AO21 = the +B view of afhe_acc
+  ao4_acc_no_seq:             {family: acc, use: [accuracy_only], set: {model.gate: user, model.branches: [L, G]}}
+  ao6_acc_prior:              {family: acc, use: [accuracy_only, staged], set: {model.gate: user, fuse.crossfit: false, model.prior: true, model.item_repr: hard}}
+  ao7_acc_shrinkage:          {family: acc, use: [accuracy_only, staged], set: {model.gate: user, fuse.crossfit: false, model.prior: false, model.item_repr: shrinkage}}
+  ao9_acc_content_gate:       {family: acc, use: [accuracy_only, staged], set: {model.gate: content, fuse.crossfit: false, model.prior: false, model.item_repr: hard, fuse.count_features: false}}
+  ao10_acc_hard_routing:      {family: acc, use: [accuracy_only, staged], set: {model.gate: hard, fuse.crossfit: false, model.prior: false, model.item_repr: hard}}
+  ao11_acc_stop_grad:         {family: acc, use: [accuracy_only], set: {model.gate: user, model.stop_grad_experts: true, train.lambda_aux: 0.3}}
+  ao12_acc_prob_mixture:      {family: acc, use: [accuracy_only], set: {model.gate: user, model.fusion: probability}}
+  ao13_acc_repr_fusion:       {family: acc, use: [accuracy_only], set: {model.gate: user, model.fusion: representation}}
+  ao15_acc_aux_off:           {family: acc, use: [accuracy_only], set: {model.gate: user, train.lambda_aux: 0.0}}
+  ao15_acc_aux_on:            {family: acc, use: [accuracy_only], set: {model.gate: user, train.lambda_aux: 0.3}}
+  ao16_acc_dropout10:         {family: acc, use: [accuracy_only], set: {model.gate: user, model.expert_dropout: 0.1}}
+  ao16_acc_dropout30:         {family: acc, use: [accuracy_only], set: {model.gate: user, model.expert_dropout: 0.3}}
+  ao17_epochs15:              {family: acc, use: [accuracy_only], set: {model.gate: user, train.epochs: 15, train.patience: 3}}
+  ao17_epochs50:              {family: acc, use: [accuracy_only], set: {model.gate: user, train.epochs: 50, train.patience: 10}}
+  ao17_epochs200:             {family: acc, use: [accuracy_only], set: {model.gate: user, train.epochs: 200, train.patience: 10}}
+  ao18_acc_sampled_logq:      {family: acc, use: [accuracy_only], set: {model.gate: user, train.loss: sampled, train.logq: true}}
+  ao18_acc_bpr:               {family: acc, use: [accuracy_only], set: {model.gate: user, train.loss: bpr}}
+  ao18_acc_label_smoothing:   {family: acc, use: [accuracy_only], set: {model.gate: user, train.label_smoothing: 0.1}}
+  ao22_df32:                  {family: acc, use: [accuracy_only], set: {model.gate: user, model.d_f: 32}}
+  ao22_df128:                 {family: acc, use: [accuracy_only], set: {model.gate: user, model.d_f: 128}}
+  ao22_df256:                 {family: acc, use: [accuracy_only], set: {model.gate: user, model.d_f: 256}}
+  ao24_layers0:               {family: acc, use: [accuracy_only], set: {model.gate: user, model.gcn_layers: 0}}
+  ao24_layers1:               {family: acc, use: [accuracy_only], set: {model.gate: user, model.gcn_layers: 1}}
+  ao24_layers3:               {family: acc, use: [accuracy_only], set: {model.gate: user, model.gcn_layers: 3}}
+  ao24_edge_dropout20:        {family: acc, use: [accuracy_only], set: {model.gate: user, train.edge_dropout: 0.2}}
+  ao24_edge_dropout50:        {family: acc, use: [accuracy_only], set: {model.gate: user, train.edge_dropout: 0.5}}
+  ao25_early_fusion_only:     {family: acc, use: [accuracy_only], set: {model.gate: user, model.branches: [M, G], model.seq_input: id_text}}
+  ao25_both:                  {family: acc, use: [accuracy_only], set: {model.gate: user, model.seq_input: id_text}}
+  ao26_no_whiten:             {family: acc, use: [accuracy_only], set: {model.gate: user, model.whiten: false}}
+  ao28_no_refit:              {family: acc, use: [accuracy_only], set: {model.gate: user, train.refit: false}}

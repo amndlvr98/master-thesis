@@ -68,6 +68,10 @@ class Fuser(nn.Module):
         self.glog, self.rule = nn.Parameter(torch.zeros(K)), nn.Parameter(torch.tensor([1.0, 0.5]))
         self.cal = nn.Linear(dr, 2 * K)
         nn.init.zeros_(self.cal.weight)
+        mask = torch.ones(dr)
+        if not f.count_features:                                           # AO9: a content-aware gate without any count, availability-strength or reliability feature
+            mask[[0, 3, 5]], mask[7:] = 0, 0
+        self.register_buffer("feature_mask", mask)
         self.train_prior = f.train_prior
         self.pw, self.pv = nn.Parameter(torch.tensor(math.log(math.expm1(1.0)))), nn.Linear(dr, 1)   # prior weights (thesis 7.9): b' = softplus(pw) b + v.r, identity at the start
         nn.init.zeros_(self.pv.weight)
@@ -91,7 +95,7 @@ class Fuser(nn.Module):
         avail = (n > 0).float()
         ones = lambda: torch.ones_like(n)
         nu, Lu = [torch.log1p(v.float())[:, None].expand_as(n) for v in (parts["ucnt"], (hist > 0).sum(1))]
-        r = torch.cat([torch.stack([torch.log1p(n), nu, Lu, 1 - avail, it(self.q), lam, self._maxcos(hist, cand)], -1), self.rho[bin_of(n)] * float(self.rel)], -1)
+        r = torch.cat([torch.stack([torch.log1p(n), nu, Lu, 1 - avail, it(self.q), lam, self._maxcos(hist, cand)], -1), self.rho[bin_of(n)] * float(self.rel)], -1) * self.feature_mask
         St = torch.stack(S, -1)
         A = torch.stack([avail if k == COLLABORATIVE else ones() for k in self.K], -1) if self.mode != "user" else torch.ones_like(St)
         if drop is not None:

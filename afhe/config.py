@@ -125,6 +125,7 @@ def validate(cfg):
     for v, names in cfg.eval.adjust.items():
         assert v in ("p", "c", "b"), f"eval.adjust.{v}: views are p, c, b"
     assert m.cold_history in ("content", "drop", "unknown") and cfg.fuse.user_summary in ("state", "text"), "model.cold_history / fuse.user_summary invalid"
+    assert t.loss in ("full", "sampled", "bpr", "bce") and 0 <= t.label_smoothing < 1, f"train.loss={t.loss!r} (full | sampled | bpr | bce); 0 <= label_smoothing < 1"
     assert t.select in ("ndcg", "recall", "mrr"), f"train.select={t.select!r}"
     assert t.select_k >= 1 and not (t.logq and t.loss != "sampled"), "train.select_k >= 1; train.logq needs train.loss: sampled"
     assert 0 <= m.expert_dropout < 1, "model.expert_dropout in [0, 1)"
@@ -132,8 +133,7 @@ def validate(cfg):
     assert t.gen_weight >= 0 and m.tail_threshold >= 1 and m.n_adaptors >= 1, "train.gen_weight >= 0, model.tail_threshold >= 1, model.n_adaptors >= 1"
     assert 0 < t.user_frac <= 1, "train.user_frac in (0, 1]"
     assert m.d_t >= 1 and 0 < m.message_frac < 1 and m.kappa0 > 0, "model.d_t >= 1, 0 < message_frac < 1, kappa0 > 0"
-    assert t.loss in ("sampled", "full"), f"train.loss={t.loss!r}"
-    assert m.fusion in ("score", "representation"), f"model.fusion={m.fusion!r}"
+    assert m.fusion in ("score", "representation", "probability"), f"model.fusion={m.fusion!r}"
     assert m.branches and set(m.branches) <= {SEMANTIC, SEQUENTIAL, COLLABORATIVE}, f"model.branches={m.branches!r} must be a subset of L, M, G"
     assert 0 <= m.weight_floor < 1 / len(m.branches), "model.weight_floor must be in [0, 1/#branches)"
     assert m.d_f % m.sasrec.heads == 0, "model.d_f must be divisible by model.sasrec.heads"
