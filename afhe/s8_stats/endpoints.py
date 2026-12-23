@@ -37,6 +37,11 @@ def primary(ev, t, log):
         row = t.compare("P3", "primary", "afhe", ref[key], "ndcg@10", segment, "ni")
         if row:
             row["verdict"] = "non-inferior" if row["p"] < t.alpha else "not shown"
+    for segment in ("head", "mid"):      # guardrails (secondary): the accuracy on the popular items must not collapse; reported as underpowered when the interval is wider than twice the margin
+        base = ev.strongest("ndcg@10", segment)
+        row = t.compare(f"G:{segment}", "guardrail", "afhe", base, "ndcg@10", segment, "ni", delta=S.delta_guard) if base else None
+        if row:
+            row["verdict"] = "underpowered" if row["ci_hi"] - row["ci_lo"] > 2 * S.delta_guard else ("within margin" if row["p"] < t.alpha else "not shown")
     log.info("strongest baselines (validation): " + ", ".join(f"{k} {v}" for k, v in ref.items()) + " | " +
              " | ".join(f"{x['endpoint']}/{x['segment']} {x['verdict']} (est {x['estimate']:+.4f})" for x in t.tests if x["family"] == "primary"))
     return ref

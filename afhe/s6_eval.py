@@ -15,7 +15,7 @@ from .constants import COLD, SPARSE_IDS
 from .config import fingerprint
 from .data import load_data
 from .db import from_blob, to_blob
-from .metrics import exposure_rows, hit_rows, macro_weights, metric_rows, per_user, pool_rows, rank_instances
+from .metrics import exposure_rows, hit_rows, macro_weights, metric_rows, per_user, pool_rows, rank_instances, segment_masks
 from .progress import bar, fmt_time
 from .s4_models import Adjust
 from .s5_train import has_refit, restore
@@ -38,14 +38,23 @@ class Ev:
         self.tgt = {s: np.array([t for _, _, t in v]) for s, v in self.inst.items()}
         self.seg = {s: p.segment[t] for s, t in self.tgt.items()}
         self.wm = {s: macro_weights(g) for s, g in self.seg.items()}
+        self.temps, self.t_idx = list(cfg.eval.temperatures), {}      # temperature of the log-likelihood: fitted on validation per (run, view), then used on test
 
-    def evaluate(self, model, split, full, desc=None):
+    def loglik_rows(self, ll, split, key):
+        """Target log-likelihood per segment at the temperature that maximises the mean validation log-likelihood of this model view."""
+        if split == "val":
+            self.t_idx[key] = int(np.argmax(ll.mean(0)))
+        i = self.t_idx.get(key, self.temps.index(1.0) if 1.0 in self.temps else 0)
+        x, seg = ll[:, i], self.seg[split]
+        rows = [(name, "loglik", float(x[m].mean()), int(m.sum())) for name, m in segment_masks(seg).items() if m.any()] + [("all", "temperature", float(self.temps[i]), len(x))]
+        return rows
+    def evaluate(self, model, split, full, desc=None, key=None):
         """-> (rows, cold-pool rows, {rank-split suffix: ranks}). full: top-k lists, exposure, single-expert ranks (test of the model itself)."""
         cfg, p, ks = self.cfg, self.data.p, self.cfg.eval.ks
-        res = rank_instances(model, self.inst[split], self.data, self.dev, cfg.eval.batch_users, desc=desc, topk=max(ks) if full else 0, pools=self.pools, experts=full)
-        ranks, tops, pr, ex = res if full else (res[0], None, res[1], {})
+        res = rank_instances(model, self.inst[split], self.data, self.dev, cfg.eval.batch_users, desc=desc, topk=max(ks) if full else 0, pools=self.pools, experts=full, temps=self.temps)
+        ranks, tops, pr, ex, ll = res if full else (res[0], None, res[1], {}, res[2])
         cold, cwp = pool_rows(pr["cold"], pr["warm"], self.seg[split], ks, self.n_cold, self.n_warm)
-        rows = metric_rows(ranks, self.seg[split], ks, p.n_items) + cwp
+        rows = metric_rows(ranks, self.seg[split], ks, p.n_items) + cwp + self.loglik_rows(ll, split, key)
         if full:
             rows += exposure_rows(tops, p.counts, p.segment, p.n_items, ks) + hit_rows(tops, self.tgt[split], p.segment, ks)
         return rows, cold, {"": ranks, "@cold": pr["cold"], **{f"@{k}": x for k, x in ex.items()}}
@@ -140,7 +149,7 @@ def run(cfg, db, log, force=False):
         if force or not has(r["id"], "val"):
             model, _ = restore(db, r["id"], data, dev)
             if not hasattr(model, "decomp"):
-                ev.store(r["id"], "val", *ev.evaluate(model, "val", False, f"{r['variant']} s{r['seed']} val"))
+                ev.store(r["id"], "val", *ev.evaluate(model, "val", False, f"{r['variant']} s{r['seed']} val", key=(r["id"], "")))
     rname, ref = reference(ev, runs, log)
     xs = item_terms(ev, log)
     pb, done = bar(total=len(runs), desc="eval", unit="run"), 0
@@ -168,11 +177,11 @@ def run(cfg, db, log, force=False):
                            (r["id"], view, w, int(ok), rname, json.dumps({"grid": list(cfg.eval.gammas)})))
                     db.many("INSERT INTO frontier(run_id, view, split, gamma, segment, metric, value) VALUES (?,?,?,?,?,?,?)",
                             [(r["id"], view, s, *x) for s, rows in (("val", vrows), ("test", trows)) for x in rows])
-                ev.store(r["id"], "val" + sfx, *ev.evaluate(m, "val", False))
+                ev.store(r["id"], "val" + sfx, *ev.evaluate(m, "val", False, key=(r["id"], view)))
                 log.info(f"{tag}: operating point {w:g}{'' if ok else ' (no feasible strength)'}")
             elif not has(r["id"], "val" + sfx):
-                ev.store(r["id"], "val" + sfx, *ev.evaluate(m, "val", False))
-            rows, cold, arrays = ev.evaluate(m_test, "test", view == "", desc=tag)
+                ev.store(r["id"], "val" + sfx, *ev.evaluate(m, "val", False, key=(r["id"], view)))
+            rows, cold, arrays = ev.evaluate(m_test, "test", view == "", desc=tag, key=(r["id"], view))
             ev.store(r["id"], "test" + sfx, rows, cold, arrays)
             v = {(s, k): x for s, k, x, _ in rows}
             done += 1

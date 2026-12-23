@@ -10,7 +10,10 @@ from afhe.metrics import macro_weights
 from afhe.s2_protocol import Protocol, build_temporal, segment_ids, with_validation
 from afhe.s4_models import BIN_EDGES, Fuser, Graph, bin_of
 from afhe.s5_fuse import fold_data, item_folds
+from afhe.s7_behaviour import auc
 from afhe.s8_stats import bh, boot_stat, holm, superiority
+from afhe.s8_stats.hypotheses import shapley
+from afhe.s8_stats.inference import kendall_tau
 
 
 def test_segments_mass_mode():
@@ -43,6 +46,24 @@ def test_refit_adds_the_validation_targets_and_keeps_the_segments():
     q = with_validation(p)
     assert [tr.tolist() for _, tr in q.train] == [[1, 2, 3], [2, 3, 4]] and q.counts.tolist() == [0, 1, 2, 2, 1] and q.ucount.tolist() == [0, 3, 3]
     assert (q.segment == segment).all() and q.test == p.test and [tr.tolist() for _, tr in p.train] == [[1, 2], [2, 3]]      # the original is untouched
+
+
+def test_auc_ties_and_orientation():
+    assert auc(np.array([0.9, 0.8, 0.2, 0.1]), np.array([True, True, False, False])) == 1.0
+    assert auc(np.array([0.1, 0.2, 0.8, 0.9]), np.array([True, True, False, False])) == 0.0
+    assert auc(np.array([1.0, 1.0, 1.0, 1.0]), np.array([True, False, True, False])) == 0.5      # all tied = chance
+    assert np.isnan(auc(np.array([1.0, 2.0]), np.array([True, True])))
+
+
+def test_kendall_tau():
+    assert kendall_tau([1, 2, 3, 4], [10, 20, 30, 40]) == 1.0 and kendall_tau([1, 2, 3], [3, 2, 1]) == -1.0
+
+
+def test_shapley_efficiency_and_symmetry():
+    """The values add up to v(all) - v(empty); two experts that always contribute the same get the same value."""
+    v = {frozenset(s): x for s, x in {"L": 1.0, "M": 1.0, "G": 0.0, "LM": 2.0, "LG": 1.0, "MG": 1.0, "LMG": 2.0}.items()}
+    phi = shapley(v, "LMG", 0.0)
+    assert sum(phi.values()) == pytest.approx(2.0) and phi["L"] == pytest.approx(phi["M"]) and phi["G"] == pytest.approx(0.0)
 
 
 def test_multiplicity_corrections():

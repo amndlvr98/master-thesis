@@ -203,6 +203,7 @@ eval:
   ks: [5, 10, 20, 50, 100]   # cut-offs of NDCG / Recall / Precision. Primary: Sparse Recall@50, cold-pool Recall@20, NDCG@10 (5.4); the rest are K-curves (7.14)
   batch_users: 64         # users scored per batch (memory: batch x n_items)
   n_test_users: null      # null = all test users (a fixed random subset otherwise; cost = users x items x model)
+  temperatures: [0.1, 0.25, 0.5, 1.0, 2.0, 4.0]   # target log-likelihood (7.14): softmax temperature fitted per model on validation, then applied to test
   gammas: [0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0, 1.1, 1.2, 1.3, 1.4, 1.5]   # grid of the prior / item-term strength; must contain 0 (7.10)
   gamma_bootstrap: 1000   # resamples of the validation bounds in the operating-point rule
   prior_from: prior       # variant whose prior b is the item term of the "+P" views
@@ -250,6 +251,7 @@ diagnostics:
 stats:
   bootstrap: 10000        # two-level bootstrap resamples: seeds, then users (item clusters for segment endpoints) (7.15)
   alpha: 0.05
+  delta_guard: 0.10       # margin of the Head and Mid non-inferiority guardrails (looser than delta_rel: these segments have fewer targets)
   delta_rel: 0.03         # non-inferiority margin (thesis 7.15: 3% relative; must exceed twice the seed standard deviation, appendix C): allowed relative NDCG@10 loss overall (fix it BEFORE looking at test results)
   best_baseline_from: [popularity, knn, prior, gru4rec, sasrec, sasrec_text, lightgcn, content_only, concat_fusion, f2_additive, f4_concat_avail]   # pool for P1-P3 (plain models)
   taxonomy_models: [afhe, g3_rule_gate, g5_insample_gate]   # error taxonomy of the misses (needs single-expert ranks)

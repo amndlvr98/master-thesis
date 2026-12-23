@@ -11,7 +11,7 @@ class Tester:
         self.rng = np.random.default_rng(cfg.seed)
         self.tests = []
 
-    def _result(self, a, b, segment, kind="sup", weight=None):
+    def _result(self, a, b, segment, kind="sup", weight=None, delta=None):
         """Test of arrays a, b [seeds, users] over the users of `segment` ('warm_macro' = all users with the macro weights). Segment endpoints
         resample item clusters (users with the same target item). -> (result dict, mean of b) or None when the segment is empty."""
         ev = self.ev
@@ -26,29 +26,29 @@ class Tester:
         cluster = None if segment in ("all", "warm", "warm_macro") else ev.target[mask]
         if kind == "sup":
             return superiority(a, b, cluster, self.B, self.rng, self.alpha), float(b.mean())
-        return noninferiority(a, b, cluster, self.B, self.rng, self.delta, self.alpha), float(b.mean())
+        return noninferiority(a, b, cluster, self.B, self.rng, delta or self.delta, self.alpha), float(b.mean())
 
     def unstored(self, a, b, segment, kind="sup"):
         """Like `paired`, but the result is only returned (hypothesis evidence)."""
         r = self._result(a, b, segment, kind)
         return None if r is None else r[0]
 
-    def paired(self, endpoint, family, model, base, a, b, metric, segment, kind="sup", weight=None):
-        """A stored test of arrays a vs b; -> the test row (dict) or None."""
-        r = self._result(a, b, segment, kind, weight)
+    def paired(self, endpoint, family, model, base, a, b, metric, segment, kind="sup", weight=None, delta=None):
+        """A stored test of arrays a vs b; -> the test row (dict) or None. delta overrides the margin of a non-inferiority test (guardrails)."""
+        r = self._result(a, b, segment, kind, weight, delta)
         if r is None:
             return None
         res, base_mean = r
         rel = res["estimate"] / base_mean if kind == "sup" and base_mean else None
         row = {"endpoint": endpoint, "family": family, "model": model, "baseline": base, "metric": metric, "segment": segment, **res, "p_holm": None, "p_bh": None,
-               "verdict": "", "detail": {"relative_gain": rel, "delta": self.delta if kind == "ni" else None}}
+               "verdict": "", "detail": {"relative_gain": rel, "delta": (delta or self.delta) if kind == "ni" else None}}
         self.tests.append(row)
         return row
 
-    def compare(self, endpoint, family, model, base, metric, segment, kind="sup", weight=None):
+    def compare(self, endpoint, family, model, base, metric, segment, kind="sup", weight=None, delta=None):
         """A stored test of `model` vs `base` on a metric; None when a model was not evaluated."""
         a, b = self.ev.metric(model, metric), self.ev.metric(base, metric)
-        return None if a is None or b is None else self.paired(endpoint, family, model, base, a, b, metric, segment, kind, weight)
+        return None if a is None or b is None else self.paired(endpoint, family, model, base, a, b, metric, segment, kind, weight, delta)
 
     def vs_each(self, model, others, metric, segments):
         """Unstored superiority results of `model` against each of `others` on each segment; None when a model was not evaluated."""

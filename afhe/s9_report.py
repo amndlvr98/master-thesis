@@ -5,6 +5,7 @@ Everything shown comes from the database: python -m afhe report           serves
 Self-contained (inline CSS and SVG, no network, no JavaScript)."""
 import html
 import json
+import math
 import os
 import re
 import webbrowser
@@ -574,8 +575,13 @@ class Report:
         cols = (("CWP (cold)", ("test", "cold", "cwp")), ("MPR all", ("test", "all", "mpr")), ("MPR cold", ("test", "cold", "mpr")),
                 ("Cold-pool Recall@20", ("test_coldpool", "cold", "recall@20")), ("Cold-pool MPR", ("test_coldpool", "cold", "mpr")))
         body = [[v, *[f4(m.get(key)) for _, key in cols]] for v, m in sorted(by.items(), key=lambda x: -(x[1].get(cols[0][1]) or 0))]
+        n_items, n_cold = self.db.scalar("SELECT COUNT(*) FROM items"), self.db.scalar("SELECT COUNT(*) FROM items WHERE n_train=0")
+        if body and n_cold:                      # what a random ranking would score (thesis 7.14): a result near it is uninformative
+            ndcg = lambda k, n: sum(1 / math.log2(r + 2) for r in range(min(k, n))) / n
+            body.append([H("<i>chance level</i>"), "0.5000", "0.5000", "0.5000", f"{min(20, n_cold) / n_cold:.4f}", "0.5000"])
+            note = f" Chance: NDCG@10 {ndcg(10, n_items):.5f} / Recall@50 {50 / n_items:.5f} in the full catalog; NDCG@10 {ndcg(10, n_cold):.4f} in the cold-only pool of {n_cold} items."
         return ("<h3>Cold targets: CWP, MPR and the cold-only pool</h3><p class=sub>CWP = share of warm candidates a cold target outranks (0.5 = chance, higher is better). "
-                "MPR = mean rank / pool size (lower is better).</p>" + self.table("Cold pools", ["Model", *[c for c, _ in cols]], body)) if body else ""
+                "MPR = mean rank / pool size (lower is better)." + (note if body and n_cold else "") + "</p>" + self.table("Cold pools", ["Model", *[c for c, _ in cols]], body)) if body else ""
 
     def seed_table(self):
         """Seed-to-seed variation of the final runs (thesis 7.15: the non-inferiority margin must exceed twice this)."""

@@ -21,12 +21,13 @@ def _rank(score, tgt, member=None):
 
 
 @torch.no_grad()
-def rank_instances(model, instances, data, dev, batch=64, desc=None, topk=0, pools=None, experts=False, ws=None):
+def rank_instances(model, instances, data, dev, batch=64, desc=None, topk=0, pools=None, experts=False, ws=None, temps=None):
     """instances: [(user, history, target)] -> 0-based rank of every target (float array), the user's history excluded.
     topk > 0: also the top-k item ids [n, topk].  pools {name: bool mask over items 1..N}: also the target's rank among that item subset only
     (cold-only pool and warm pool, thesis 6.5; pool size ignores the few history items).  experts: also the rank under each single expert score
     (routing regret, 7.18).  ws: the model has `decomp(users, hist) -> (s0, x)`; ranks for every weight w of s0 + w x from ONE model pass -> {w: ranks}.
-    Returns ranks, then (in this order) tops, pool ranks, expert ranks, as far as asked."""
+    temps: also the target's log-probability under softmax(score / T) over the items outside the history, for every T of the list -> [n, len(temps)].
+    Returns ranks, then (in this order) tops, pool ranks, expert ranks, log-probabilities, as far as asked."""
     N, L = data.p.n_items, data.L
     pm = {k: torch.as_tensor(v, device=dev)[None, :] for k, v in (pools or {}).items()}
     model.eval()
@@ -49,6 +50,9 @@ def rank_instances(model, instances, data, dev, batch=64, desc=None, topk=0, poo
             put(("r", w), _rank(score, tgt))
             if w is not None:
                 continue
+            if temps:
+                ts = score.gather(1, (tgt - 1)[:, None])
+                put("ll", torch.cat([(ts / T - torch.logsumexp(score / T, 1, keepdim=True)) for T in temps], 1).cpu())
             if topk:
                 put("top", (score.topk(topk, dim=1).indices + 1).cpu())
             for k, m in pm.items():
@@ -66,6 +70,8 @@ def rank_instances(model, instances, data, dev, batch=64, desc=None, topk=0, poo
         res.append({k: cat(("p", k)) for k in pm})
     if experts:
         res.append({k[1]: cat(k) for k in acc if k[0] == "e"})            # {} when the model has a single expert
+    if temps:
+        res.append(cat("ll"))
     return res[0] if len(res) == 1 else tuple(res)
 
 
@@ -108,6 +114,7 @@ def metric_rows(ranks, seg_ids, ks, n_pool=None):
     and `warm_macro`: the equal-weight mean over Head, Mid, Tail and Few-shot, so the Head cannot dominate (thesis 7.14)."""
     rows = [(seg, name, float(per_user(ranks[m], name).mean()), int(m.sum()))
             for seg, m in segment_masks(seg_ids).items() if m.any() for name in metric_names(ks)]
+    rows += [(seg, "mean_log_rank", float(np.log1p(ranks[m]).mean()), int(m.sum())) for seg, m in segment_masks(seg_ids).items() if m.any()]
     if n_pool:
         rows += [(seg, "mpr", float((ranks[m] / n_pool).mean()), int(m.sum())) for seg, m in segment_masks(seg_ids).items() if m.any()]
     by = {(s, m): (v, n) for s, m, v, n in rows}
