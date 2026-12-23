@@ -22,10 +22,11 @@ HP_SECTION = {"lr": "train", "weight_decay": "train", "p_cold": "train", "edge_d
 APPLIES = {"seq": {"lr", "weight_decay", "dropout", "d_f"}, "lightgcn": {"lr", "weight_decay", "d_f", "edge_dropout"},
            "concat": {"lr", "weight_decay", "dropout", "d_f", "edge_dropout", "p_cold"}, "proto": set(HP_SECTION) - {"loss", "p_delta", "distill"},
            "afhe": {"lr", "weight_decay", "dropout", "d_f", "p_delta", "distill", "weight_floor", "lambda_entropy"},
-           "acc": {"lr", "weight_decay", "dropout", "d_f", "edge_dropout", "lambda_aux", "weight_floor"}, "popularity": set(), "knn": set(), "prior": set()}
+           "acc": {"lr", "weight_decay", "dropout", "d_f", "edge_dropout", "lambda_aux", "weight_floor"}, "popularity": set(), "knn": set(), "prior": set(),
+           "coldgen": {"lr", "weight_decay", "dropout", "d_f", "p_cold"}, "tailctx": {"lr", "weight_decay", "dropout", "d_f"}, "unisrec": {"lr", "weight_decay", "dropout", "d_f"}}
 NO_TRAIN = ("popularity", "knn")            # no parameters: one run (seed 0)
 NO_TUNE = NO_TRAIN + ("prior",)             # no hyper-parameters worth tuning
-COLD_AWARE = ("afhe", "proto", "concat")  # families designed for cold start: tuned on warm + cold validation; all others on warm validation only
+COLD_AWARE = ("afhe", "proto", "concat", "coldgen", "unisrec")  # families designed for cold start: tuned on warm + cold validation; all others on warm validation only
 
 
 # ---------------------------------------------------------------- hyper-parameters
@@ -112,6 +113,8 @@ def _loss(score, parts, cfg, target, mask):
         if t.lambda_entropy > 0:  # keeps the gate from collapsing onto one branch
             g = parts["g"]
             loss = loss + t.lambda_entropy * (g * torch.log(g + 1e-9)).sum(-1).mean()
+    if parts is not None and parts.get("aux") is not None:           # distillation loss of the generator / context baselines
+        loss = loss + t.gen_weight * parts["aux"]
     return loss
 
 

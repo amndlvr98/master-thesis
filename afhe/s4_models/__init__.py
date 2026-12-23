@@ -4,15 +4,18 @@
     fusion.py     Fuser, Fused, Adjust   stage 2: availability-masked calibrated gate over frozen experts; the staged model at inference; baseline views
     joint.py      JointNet    one network, one loss: learned baselines, the gated prototype (proto), the accuracy track (acc)
     baselines.py  Popularity, SemKnn, PriorOnly
+    longtail.py   ColdGenNet (ALDI/Heater style), TailCtxNet (CITIES style), AdaptorNet (UniSRec style): simplified re-implementations
 `build_model` is the only constructor the other stages use."""
 from .baselines import Popularity, PriorOnly, SemKnn
 from .blocks import ENCODERS, EvidenceTables, Graph, Prior, dot_scores, pca_basis, pca_init, per_item
 from .experts import ExpertNet
 from .fusion import BIN_EDGES, Adjust, Fused, Fuser, bin_of
 from .joint import JointNet, resolve
+from .longtail import AdaptorNet, ColdGenNet, TailCtxNet
 
 
-__all__ = ["ENCODERS", "BIN_EDGES", "Adjust", "EvidenceTables", "ExpertNet", "Fused", "Fuser", "Graph", "JointNet", "Popularity", "Prior", "PriorOnly", "SemKnn",
+LONGTAIL = {"coldgen": ColdGenNet, "tailctx": TailCtxNet, "unisrec": AdaptorNet}
+__all__ = ["ENCODERS", "AdaptorNet", "ColdGenNet", "TailCtxNet", "BIN_EDGES", "Adjust", "EvidenceTables", "ExpertNet", "Fused", "Fuser", "Graph", "JointNet", "Popularity", "Prior", "PriorOnly", "SemKnn",
            "bin_of", "build_model", "dot_scores", "pca_basis", "pca_init", "per_item", "resolve"]
 
 
@@ -25,6 +28,8 @@ def build_model(cfg, data, bare=False, base_data=None):
         return SemKnn(data.T)
     if cfg.family == "prior":
         return PriorOnly(cfg, data)
+    if cfg.family in LONGTAIL:
+        return LONGTAIL[cfg.family](cfg, data)
     if cfg.train.scheme == "staged":
         net = ExpertNet(cfg, data)
         return net if bare else Fused(net, Fuser(cfg, base_data or data))

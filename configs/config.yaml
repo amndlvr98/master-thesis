@@ -119,6 +119,9 @@ model:
   item_bias: none         # joint models: none | free (per-item bias) | count (count-based prior b(n))   (AO20)
   concat_op: cat          # family concat: cat (F0, concatenation fusion) | mean (F2, additive fusion)
   concat_avail: false     # family concat: add availability flags and log-counts as inputs (F4)
+  tail_threshold: 20      # family tailctx: items with fewer training interactions get an embedding inferred from their contexts (CITIES style)
+  n_adaptors: 4           # family unisrec: experts of the text adaptor
+  unisrec_id: false       # family unisrec: add an ID embedding (transductive setting)
   expert_dropout: 0.0     # family concat: probability that a whole expert is dropped for one training step (F9)
   sasrec: {layers: 2, heads: 2}
   gru: {layers: 1}
@@ -135,6 +138,7 @@ train:
   patience: 5             # early stopping on warm-validation NDCG@select_k (7.9: patience 10 in the main profile)
   refit: true             # thesis 6.3: after model selection on validation every final run is refit on training + validation (same epoch count) for the TEST evaluation;
                           # tuning, gamma* and every strongest-baseline choice use the pre-refit models. false = evaluate the validation-selected models (halves the cost)
+  gen_weight: 1.0         # baselines coldgen / tailctx: weight of the distillation loss that teaches the generator the behavioural embeddings
   user_frac: 1.0          # data-scale study (AO27, H14): train on this random share of the users' sequences; validation and test stay the same
   select_k: 20            # cut-off of the validation NDCG used for early stopping, model selection and tuning (thesis 7.9: NDCG@20)
   loss: full              # full = softmax over ALL training items (thesis 7.9, every model) | sampled = positive + n_neg negatives (ablation L1)
@@ -151,7 +155,7 @@ train:
   lambda_aux: 0.3         # weight of the auxiliary losses of each single branch
   lambda_entropy: 0.0     # gate entropy regulariser
   seeds: [1, 2, 3, 4, 5]  # final runs
-  variants: [popularity, knn, prior, gru4rec, gru4rec_text, sasrec, sasrec_text, lightgcn, content_only, concat_fusion, f2_additive, f4_concat_avail, proto,
+  variants: [popularity, knn, prior, gru4rec, gru4rec_text, sasrec, sasrec_text, lightgcn, content_only, concat_fusion, f2_additive, f4_concat_avail, coldgen, tailctx, unisrec_style_text, unisrec_style_id, proto,
              afhe, g1_unmasked, g2_count_gate, g3_rule_gate, g4_fixed_weights, g4_fixed_insample, g5_insample_gate, g7_no_reliability, g8_no_calibration,
              f6_user_gate, f13_stacking, f14_rrf, f12_poe, f15_hard_routing, f1_concat_no_graph, f1_concat_no_text, f9_concat_dropout, f3_gated_sum, r1_id_only, r2_hard_switch, e1_no_semantic, e2_no_sequential, e3_no_graph, e4_no_prior, e5_standard_graph,
              x1_gru_encoder, r3_fixed_kappa, r4_no_dropout, r5_cold_drop, r5_cold_unknown, pr2_prior_no_content, e6_message50, e6_message90, e6_layers1,
@@ -253,7 +257,7 @@ stats:
   alpha: 0.05
   delta_guard: 0.10       # margin of the Head and Mid non-inferiority guardrails (looser than delta_rel: these segments have fewer targets)
   delta_rel: 0.03         # non-inferiority margin (thesis 7.15: 3% relative; must exceed twice the seed standard deviation, appendix C): allowed relative NDCG@10 loss overall (fix it BEFORE looking at test results)
-  best_baseline_from: [popularity, knn, prior, gru4rec, sasrec, sasrec_text, lightgcn, content_only, concat_fusion, f2_additive, f4_concat_avail]   # pool for P1-P3 (plain models)
+  best_baseline_from: [popularity, knn, prior, gru4rec, sasrec, sasrec_text, lightgcn, content_only, concat_fusion, f2_additive, f4_concat_avail, coldgen, tailctx, unisrec_style_text, unisrec_style_id]   # pool for P1-P3 (plain models)
   taxonomy_models: [afhe, g3_rule_gate, g5_insample_gate]   # error taxonomy of the misses (needs single-expert ranks)
   rule_gate: g3_rule_gate # P4 / H7: the count-rule gate the learned gate is compared with (routing regret)
   p4_segment: sparse      # target subset of P4
@@ -385,6 +389,10 @@ variants:
   concat_fusion:     {family: concat}                                                       # F0: concatenate [text, sequence, graph] -> one scorer
   f2_additive:       {family: concat, set: {model.concat_op: mean}}                         # F2: mean of the branch vectors instead of the concatenation
   f4_concat_avail:   {family: concat, set: {model.concat_avail: true}}                      # F4: concatenation + availability flags and log-counts as inputs
+  coldgen:           {family: coldgen}                                                              # simplified ALDI / Heater: text generator distilled from the ID embeddings
+  tailctx:           {family: tailctx}                                                              # simplified CITIES: tail-item embeddings inferred from sequence contexts
+  unisrec_style_text: {family: unisrec}                                                             # simplified UniSRec: whitening + mixture-of-experts text adaptor (inductive)
+  unisrec_style_id:  {family: unisrec, set: {model.unisrec_id: true}}                               # ... plus an ID embedding (transductive)
   f1_concat_no_graph:  {family: concat, set: {model.branches: [L, M]}}                              # F1 / D8: concatenation over a subset of the experts (here without the graph)
   f1_concat_no_text:   {family: concat, set: {model.branches: [M, G]}}
   f1_concat_no_seq:    {family: concat, set: {model.branches: [L, G]}}
