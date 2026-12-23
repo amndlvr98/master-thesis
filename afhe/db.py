@@ -115,11 +115,12 @@ class Db:
             self.con.rollback()
             raise
 
-    def backup_to(self, directory, keep=8):
+    def backup_to(self, directory, keep=3):
         """Create an atomic, integrity-checked SQLite snapshot in directory.
 
         Uses SQLite's online backup API (not a raw copy of the live DB/WAL files),
         so committed data is captured consistently while workers are writing.
+        Retains only the newest ``keep`` snapshots named ``afhe_*.db``.
         """
         os.makedirs(directory, exist_ok=True)
         stamp = time.strftime("%Y%m%d_%H%M%S") + f"_{time.time_ns() % 1_000_000_000:09d}"
@@ -154,7 +155,7 @@ class Db:
                 pass
         return target
 
-    def start_auto_backup(self, directory, interval=120, keep=8):
+    def start_auto_backup(self, directory, interval=120, keep=3):
         """Take an immediate snapshot, then snapshot every interval seconds."""
         self.backup_to(directory, keep=keep)
         self._backup_directory, self._backup_keep = directory, keep
