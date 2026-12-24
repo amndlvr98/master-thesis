@@ -10,7 +10,9 @@ COMMANDS = {"data": "stage 1: raw reviews -> filtered interactions, items, item 
             "embed": "stage 3: frozen text embeddings", "prepare": "stages 1-3", "tune": "stage 5: equal-budget hyper-parameter search (validation)",
             "train": "stage 5: final runs (variants x seeds), weights stored in the database", "eval": "stage 6: full-ranking evaluation of all final runs",
             "diagnose": "diagnostic phase D0-D8 (thesis 9.2): implementation and protocol checks from the database",
-            "analyze": "stage 7: gate analysis + efficiency", "stats": "stage 8: endpoints P1-P4, accuracy endpoints, hypotheses H1-H7",
+            "freeze": "write the freeze manifest before confirmatory runs (thesis 9.8); --tag also sets a git tag", "deviation": "append a change + reason to the deviation log",
+            "synthesis": "cross-data-set synthesis of several profiles (H9, H22): --profiles A,B,C", "analyze": "stage 7: gate analysis + behaviour analyses + efficiency",
+            "stats": "stage 8: endpoints P1-P4, accuracy endpoints, hypotheses H1-H23, tournament",
             "report": "stage 9: results report in the browser (from the database)", "fit": "(internal) one training job in its own process", "status": "what is done / stale",
             "config": "show the resolved configuration", "doctor": "check the environment", "selftest": "end-to-end check on synthetic data"}
 
@@ -23,7 +25,7 @@ def _stage_line(name, info):
          "train": lambda i: f"{i['runs']} final runs for {len(i['variants'])} variants",
          "eval": lambda i: f"{i['runs_total']} runs, {i['test_users']:,} test users, ks={i['ks']}",
          "analyze": lambda i: f"gate statistics for {i['gate_runs']} runs, efficiency of {i['efficiency_variants']} variants",
-         "stats": lambda i: f"{i['tests']} tests, best baseline {i['best_baseline']}, " + ", ".join(f"{k} {v.split()[0]}" for k, v in i["hypotheses"].items())}.get(name)
+         "stats": lambda i: f"{i['tests']} tests, strongest P1 baseline {i['strongest'].get('P1')}, " + ", ".join(f"{k} {v.split()[0]}" for k, v in i["hypotheses"].items())}.get(name)
     try:
         return f(info) if f else ""
     except KeyError:
@@ -62,6 +64,8 @@ def cmd_models(args, cfg, db):
     log, cfg_of = Logger(db, args.cmd), lambda v: C.load(args.config, args.profile, v, args.set)
     t0, full, spawn = time.time(), args.variant is None, make_spawn(args) if cfg.compute.isolate else None
     names = [args.variant] if args.variant else (cfg.tune.models if args.cmd == "tune" else cfg.train.variants)
+    if getattr(args, "tier", "all") == "core" and not args.variant:
+        names = [v for v in names if v in cfg.tiers.core]
     try:
         data = load_data(db, cfg)
         if args.cmd == "tune":
@@ -112,7 +116,7 @@ def cmd_doctor(args):
         return print(f"  config error: {e}")
     for meta in (False, True):
         try:
-            print(f"  ok       {'metadata' if meta else 'reviews '} file: {s1_data.find_file(cfg.paths.raw, cfg.data.category, meta)}")
+            print(f"  ok       {'metadata' if meta else 'reviews '} file: {s1_data.find_file(cfg.paths.raw, (cfg.data.meta_category if meta else None) or cfg.data.category, meta)}")
         except FileNotFoundError as e:
             print(f"  MISSING  {e}")
     print(f"  database: {os.path.abspath(db_path(cfg))}")
@@ -130,6 +134,13 @@ def main(argv=None):
     for name, text in COMMANDS.items():
         sub.add_parser(name, parents=[common], help=text)
     sub.choices["fit"].add_argument("--job", required=True)
+    sub.choices["freeze"].add_argument("--tag", action="store_true", help="also set the git tag confirmatory-freeze-<profile>")
+    sub.choices["deviation"].add_argument("text", help="what changed")
+    sub.choices["deviation"].add_argument("--reason", required=True)
+    sub.choices["synthesis"].add_argument("--profiles", required=True, help="comma-separated profiles; the first is the data set the configuration was tuned on")
+    sub.choices["synthesis"].add_argument("--out", metavar="FILE", help="also write the Markdown to this file")
+    for name in ("train", "tune"):
+        sub.choices[name].add_argument("--tier", choices=("core", "all"), default="all", help="core = the starred experiments of thesis 5.6 only")
     rp = sub.choices["report"]
     rp.add_argument("--port", type=int, help="default: report.port")
     rp.add_argument("--no-open", action="store_true", help="do not open the browser")
@@ -148,6 +159,9 @@ def main(argv=None):
         sys.exit(f"config error: {e}")
     if args.cmd == "config":
         return cmd_config(cfg)
+    if args.cmd == "synthesis":
+        from . import governance
+        return print(governance.synthesis(args.config, args.profiles.split(","), args.out))
     if args.cmd == "status" and not os.path.exists(db_path(cfg)):
         return print(f"profile {cfg.profile}: no database yet ({os.path.abspath(db_path(cfg))}); run  python -m afhe prepare")
     if args.cmd == "report":
@@ -163,6 +177,13 @@ def main(argv=None):
             return s5_train.run_job(cfg, db, Logger(db, f"fit {cfg.variant}"), load_data(db, cfg), json.loads(args.job))
         if args.cmd in ("tune", "train"):
             return cmd_models(args, cfg, db)
+        if args.cmd in ("freeze", "deviation"):
+            from . import governance
+            if args.cmd == "freeze":
+                path, h = governance.freeze(cfg, db, args.tag)
+                return print(f"freeze manifest written to {path} (config hash {h}); every later change goes to the deviation log: python -m afhe deviation \"...\" --reason \"...\"")
+            path, frozen = governance.deviation(cfg, db, args.text, args.reason)
+            return print(f"appended to {path}" + ("" if frozen else "  (no freeze recorded for this profile yet: run python -m afhe freeze first)"))
         if args.cmd == "diagnose":
             from . import diagnose
             log = Logger(db, "diagnose")

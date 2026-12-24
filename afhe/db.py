@@ -55,6 +55,8 @@ MIGRATIONS = [
     CREATE TABLE knockout(data_id TEXT, run_id INTEGER, model TEXT, expert TEXT, spearman REAL, mean_drop REAL, n INTEGER);
     CREATE TABLE degradation(data_id TEXT, run_id INTEGER, model TEXT, mode TEXT, segment TEXT, metric TEXT, value REAL);
     CREATE TABLE shrinkage(data_id TEXT, run_id INTEGER, grp TEXT, key TEXT, value REAL);
+    CREATE TABLE freeze(ts TEXT, profile TEXT, config_hash TEXT, git_commit TEXT, manifest TEXT);
+    CREATE TABLE deviations(ts TEXT, profile TEXT, config_hash TEXT, text TEXT, reason TEXT);
     CREATE TABLE winmatrix(data_id TEXT, model TEXT, other TEXT, diff REAL, lo REAL, hi REAL, p_holm REAL, outcome TEXT);
     CREATE TABLE tournament(data_id TEXT, model TEXT, copeland REAL, bt REAL, bt_lo REAL, bt_hi REAL, mean_rank REAL, top_tier INTEGER);
     CREATE TABLE taxonomy(data_id TEXT, model TEXT, cls TEXT, share REAL, n INTEGER);

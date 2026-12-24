@@ -29,8 +29,9 @@ def dominance(ev, t):
 
 def strata(ev, models):
     """Mean NDCG@10 / Recall@50 over seeds by the training count of the target item (warm-up curve) and by history length. -> [(model, kind, bin, metric, value, n)]."""
-    count_bin = np.digitize(ev.data.p.counts[ev.target], BIN_EDGES)
-    history_bin = np.digitize(ev.history_length, (5, 10, 20, 50))
+    p = ev.data.p
+    count_bin = np.digitize(p.counts[ev.target], BIN_EDGES)
+    history_bin = np.digitize(ev.history_length, np.unique(np.quantile(p.ucount[p.ucount > 0], [0.2, 0.4, 0.6, 0.8])))      # edges frozen from the TRAINING history lengths (thesis 7.18)
     rows = []
     for v in models:
         for kind, bins in (("count", count_bin), ("hist", history_bin)):
@@ -38,6 +39,11 @@ def strata(ev, models):
                 mask = bins == k
                 for metric in ("ndcg@10", "recall@50"):
                     rows.append((v, kind, int(k), metric, float(ev.metric(v, metric)[:, mask].mean()), int(mask.sum())))
+    by = {(v, kind, k, metric): val for v, kind, k, metric, val, _ in rows}
+    for a, b in ev.cfg.stats.crossover_pairs:       # crossover n*: the first count bin in which the first model is at least as good as the second
+        if a in models and b in models:
+            first = next((k for k in range(len(BIN_EDGES) + 1) if by.get((a, "count", k, "ndcg@10"), -1) >= by.get((b, "count", k, "ndcg@10"), 2)), -1)
+            rows.append((f"{a}>={b}", "crossover", first, "first_count_bin", float(first), 0))
     return rows
 
 

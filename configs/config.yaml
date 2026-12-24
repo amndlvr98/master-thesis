@@ -268,6 +268,7 @@ stats:
   tournament_models: [popularity, gru4rec, sasrec, sasrec_text, lightgcn, content_only, concat_fusion, f2_additive, afhe_acc, acc_no_text, acc_no_graph, acc_equal_gate,
                       ao8_global_weights, ao14_staged, afhe]   # accuracy track (8.5): win matrix, Copeland, Bradley-Terry, top tier on overall NDCG@10
   taxonomy_models: [afhe, g3_rule_gate, g5_insample_gate]   # error taxonomy of the misses (needs single-expert ranks)
+  crossover_pairs: [[sasrec, content_only], [sasrec, afhe]]   # crossover n* (7.18): first count bin where the ID model is at least as good as the content model / AFHE
   rule_gate: g3_rule_gate # P4 / H7: the count-rule gate the learned gate is compared with (routing regret)
   p4_segment: sparse      # target subset of P4
   debias_rho: [0.5, 1.0]  # H11: popularity-debiased Recall@50 with weights n_target^-rho
@@ -375,6 +376,15 @@ profiles:
     train.epochs: 200
     train.patience: 10
     stats.bootstrap: 10000
+
+# ======================================================================================================
+#  PART B3  TIERS        which experiments are core (the starred rows of thesis 5.6); every other variant is extended.
+#                        `python -m afhe train --tier core` trains only the core ones; the freeze manifest records the tier of every experiment
+# ======================================================================================================
+tiers:
+  core: [popularity, knn, prior, gru4rec, sasrec, sasrec_text, lightgcn, content_only, concat_fusion, f2_additive, f4_concat_avail, unisrec_style_text, coldgen, afhe,
+         g1_unmasked, g2_count_gate, g3_rule_gate, g4_fixed_weights, g4_fixed_insample, g5_insample_gate, f6_user_gate, f13_stacking, r1_id_only, r2_hard_switch, e1_no_semantic, e2_no_sequential, e3_no_graph, e4_no_prior, e5_standard_graph, x1_gru_encoder,
+         afhe_acc, acc_no_text, acc_no_graph, acc_equal_gate, ao8_global_weights, ao14_staged, ao19_cosine, ao20_free_bias, ao20_count_prior, ao22_df128, ao17_epochs50, ao27_acc_frac25, ao27_acc_frac50, afhe_frac25, afhe_frac50, concat_frac25, concat_frac50]
 
 # ======================================================================================================
 #  PART C  VARIANTS      {family: ..., set: {section.option: value}}   (A0 = afhe; baselines of thesis 7.11)

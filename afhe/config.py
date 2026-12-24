@@ -80,7 +80,8 @@ def load(path=CONFIG_PATH, profile=None, variant=None, sets=()):
     cfg = _wrap(cfg)
     validate(cfg)
     listed = {"train.variants": cfg.train.variants, "tune.models": cfg.tune.models, "analysis.ablations": cfg.analysis.ablations,
-              "stats.best_baseline_from": cfg.stats.best_baseline_from}
+              "stats.best_baseline_from": cfg.stats.best_baseline_from, "tiers.core": cfg.tiers.core, "analysis.acc_ablations": cfg.analysis.acc_ablations,
+              "stats.tournament_models": cfg.stats.tournament_models}
     for where, names in listed.items():
         assert all(n in variants for n in names), f"{where} names unknown variants: {[n for n in names if n not in variants]}"
     for name, v in variants.items():  # every variant must be valid, so typos surface immediately

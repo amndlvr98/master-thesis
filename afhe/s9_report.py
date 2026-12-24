@@ -340,6 +340,13 @@ class Report:
         c.append(("Equal tuning budget for every tuned model", "met" if t and len({x["n"] for x in t}) == 1 else "not met", ", ".join(f'{x["variant"]}:{x["n"]}' for x in t[:6])))
         k = self.q("SELECT variant, COUNT(*) n FROM runs WHERE kind='final' AND data_id=? AND variant NOT IN ('popularity', 'knn') GROUP BY variant", (self.data_id,))
         c.append(("Same number of seeds for every model", "met" if k and len({x["n"] for x in k}) == 1 else "not met", f'{k[0]["n"]} seeds' if k else ""))
+        frz = self.q("SELECT MAX(ts) t FROM freeze")[0]["t"]
+        late = self.q("SELECT COUNT(*) n FROM runs WHERE kind='final' AND data_id=? AND finished < ?", (self.data_id, frz or ""))[0]["n"] if frz else None
+        c.append(("Freeze manifest written before the confirmatory runs (python -m afhe freeze)", "met" if frz and not late else "not met" if frz else "not met",
+                  f"frozen {frz}; {late} final runs finished before it (exploratory)" if frz else "no freeze recorded"))
+        c.append(("Deviation log kept (docs/DEVIATIONS.md)", "met" if self.q("SELECT COUNT(*) n FROM deviations")[0]["n"] or frz else "not met", f'{self.q("SELECT COUNT(*) n FROM deviations")[0]["n"]} entries'))
+        trials = self.q("SELECT MIN(n) m FROM (SELECT COUNT(*) n FROM runs WHERE kind='tune' AND data_id=? GROUP BY variant)", (self.data_id,))[0]["m"]
+        c.append(("At least 30 tuning trials per tuned model", "met" if (trials or 0) >= 30 else "not met", f"fewest trials of a tuned model: {trials}"))
         diag = {r["step"] for r in self.q("SELECT step FROM diagnostics WHERE data_id=? AND status='FAIL'", (self.data_id,))}
         ran = self.q("SELECT COUNT(*) n FROM diagnostics WHERE data_id=?", (self.data_id,))[0]["n"]
         c.append(("Diagnostic phase D0-D3 passed before any new claim", "met" if ran and not diag & {"D0", "D1", "D2", "D3"} else "not met", f"failed: {', '.join(sorted(diag))}" if diag else ("run python -m afhe diagnose" if not ran else "")))
@@ -617,6 +624,14 @@ class Report:
         out.append("<h3>Accuracy against cost</h3><p class=sub>Training time and parameters of the final runs; marked = Pareto-optimal (no model is both more accurate and faster to train).</p>")
         out.append(self.table("Accuracy and cost", ["Model", "NDCG@10", "Training seconds", "Parameters", "Pareto-optimal"],
                               [[c["variant"], f4(c["v"]), f'{c["s"]:.0f}', f'{c["n"]:,.0f}', verdict("met" if c["variant"] in front else "")] for c in sorted(cost, key=lambda c: -c["v"])]))
+        deg = self.q("SELECT r.variant, AVG(CASE WHEN m.segment='all' AND m.metric='coverage@10' THEN m.value END) cov, AVG(CASE WHEN m.segment='head' AND m.metric='share@10' THEN m.value END) head, "
+                     "AVG(CASE WHEN m.segment='sparse' AND m.metric='ndcg@10' THEN m.value END) sp FROM metrics m JOIN runs r ON r.id = m.run_id WHERE m.split='test' AND r.kind='final' AND r.data_id=? "
+                     "AND (r.variant LIKE 'afhe_acc%' OR r.variant LIKE 'acc_%' OR r.variant LIKE 'ao%') GROUP BY r.variant ORDER BY r.variant", d)
+        if deg:
+            out.append("<h3>Degeneracy check of the accuracy-only variants</h3><p class=sub>A variant that fills the lists with a few Head items can score well overall; it is flagged collapsed when its coverage@10 is below 1% "
+                       "or more than 90% of its top-10 slots are Head items (thesis 8.9). The best non-collapsed configuration is the reference.</p>")
+            out.append(self.table("Degeneracy", ["Variant", "Coverage@10", "Head share of the top 10", "Sparse NDCG@10", "Collapsed"],
+                                  [[x["variant"], f4(x["cov"]), f4(x["head"]), f4(x["sp"]), verdict("not met" if (x["cov"] or 1) < 0.01 or (x["head"] or 0) > 0.9 else "met")] for x in deg]))
         sets = self.q("SELECT r.variant, m.metric, AVG(m.value) v FROM metrics m JOIN runs r ON r.id = m.run_id WHERE m.split='test' AND m.metric LIKE 'set_%' AND r.data_id=? GROUP BY r.variant, m.metric", d)
         if sets:
             by = {}
