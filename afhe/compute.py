@@ -12,6 +12,12 @@ def pick_device(cfg, log=None):
     dev = "cuda" if want in ("cuda", "auto") and ok else "cpu"
     if cfg.compute.threads:
         torch.set_num_threads(cfg.compute.threads)
-    if dev == "cuda" and cfg.compute.gpu_mem_fraction:
-        torch.cuda.set_per_process_memory_fraction(cfg.compute.gpu_mem_fraction)
+    if dev == "cuda":
+        # Ampere tensor cores (RTX 3090) accelerate FP32-heavy workloads via TF32.
+        if getattr(cfg.compute, "tf32", True):
+            torch.backends.cuda.matmul.allow_tf32 = True
+            torch.backends.cudnn.allow_tf32 = True
+            torch.set_float32_matmul_precision("high")
+        if cfg.compute.gpu_mem_fraction:
+            torch.cuda.set_per_process_memory_fraction(cfg.compute.gpu_mem_fraction)
     return dev
