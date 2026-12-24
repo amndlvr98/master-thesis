@@ -66,6 +66,14 @@ Backbone: SASRec. One network class covers all learned models; they differ by br
 Baselines and AFHE get the same tuning budget (`tune.trials` per tuned model, validation only); ablations reuse AFHE's tuned values; options a variant pins are never overridden.
 `python -m afhe train` runs 1 + `fuse.folds` expert trainings per staged run: use `fuse.folds: 3` on slow hardware.
 
+## 4b. Beyond the main run
+- **Profiles for data sets and protocols:** `dataset_b` (second Amazon 2023 category), `dataset_r` (Beauty 5-core, reproduction check D0), `dataset_c_hm` (H&M, CSV source), `split_s2` / `split_s3`
+  (temporal protocols), `accuracy` (S0, no cold items, NDCG@10 selection), `accuracy_future` (future-window precision). Combine them: `--profile cpu+main+dataset_b`. Each combination has its own database.
+- **Diagnostic phase:** after `train` and `eval`, `python -m afhe diagnose` checks the implementation (D0-D8). A new claim is made only when D0-D3 pass.
+- **Confirmatory discipline:** `python -m afhe freeze [--tag]` writes the manifest before the confirmatory runs, `python -m afhe deviation "change" --reason "why"` logs every later change,
+  `python -m afhe train --tier core` trains only the core experiments, `python -m afhe synthesis --profiles A,B,C` compares data sets.
+- **Status of the implementation:** `docs/IMPLEMENTATION_STATUS.md` lists what follows the thesis, what is simplified and what is missing.
+
 ## 5. Reading the results
 `python -m afhe report` opens a page on localhost (refresh after new runs). Sections: Summary (forest plot of the endpoints, hypotheses), Pipeline (stage status and a checklist computed from the
 database), Data, Results (NDCG@10 per segment, other metrics, exposure), Evidence (all tests), Ablations, Operating point (gamma*, dominance, warm-up curve), Gate, Training, Efficiency, Models, Logs, Configuration.

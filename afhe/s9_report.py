@@ -631,7 +631,7 @@ class Report:
             out.append("<h3>Degeneracy check of the accuracy-only variants</h3><p class=sub>A variant that fills the lists with a few Head items can score well overall; it is flagged collapsed when its coverage@10 is below 1% "
                        "or more than 90% of its top-10 slots are Head items (thesis 8.9). The best non-collapsed configuration is the reference.</p>")
             out.append(self.table("Degeneracy", ["Variant", "Coverage@10", "Head share of the top 10", "Sparse NDCG@10", "Collapsed"],
-                                  [[x["variant"], f4(x["cov"]), f4(x["head"]), f4(x["sp"]), verdict("not met" if (x["cov"] or 1) < 0.01 or (x["head"] or 0) > 0.9 else "met")] for x in deg]))
+                                  [[x["variant"], f4(x["cov"]), f4(x["head"]), f4(x["sp"]), "collapsed" if (x["cov"] or 1) < 0.01 or (x["head"] or 0) > 0.9 else "ok"] for x in deg]))
         sets = self.q("SELECT r.variant, m.metric, AVG(m.value) v FROM metrics m JOIN runs r ON r.id = m.run_id WHERE m.split='test' AND m.metric LIKE 'set_%' AND r.data_id=? GROUP BY r.variant, m.metric", d)
         if sets:
             by = {}
