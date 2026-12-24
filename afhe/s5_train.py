@@ -5,6 +5,7 @@ simulated cold start (items masked with probability p_cold, history IDs with p_h
 Tuning: the same random-search budget on validation for every model (objective = warm + cold validation NDCG@10); the best
 hyper-parameters are stored per model. Final runs: every variant x seed with its tuned hyper-parameters. Runs and weights live in the DB."""
 import io, json, time, types
+from contextlib import nullcontext
 import numpy as np
 import torch
 import torch.nn.functional as F
@@ -190,13 +191,16 @@ def fit(cfg, data, dev, seed, log=None, desc="", db=None, key=None, epochs=None,
                 cold = (torch.rand(N + 1, device=dev) < t.p_cold).float()
                 cold[0] = 0
             step = types.SimpleNamespace(cold=cold, p_hist=t.p_hist if sim else 0.0, edge_dropout=t.edge_dropout, keep=keep, p_delta=t.p_delta if getattr(model, "staged", False) else 0.0)
-            if full:
-                score, parts = model(users, hist, None, step)                       # [B, N] over all items
-                loss = _expert_loss(model, parts, cfg, pos - 1, not_train, sup) if getattr(model, "staged", False) else _loss(score, parts, cfg, pos - 1, not_train)
-            else:
-                cand = torch.cat([pos[:, None], torch.from_numpy(neg.sample(inst.y[idx], t.n_neg)).to(dev)], 1)
-                score, parts = model(users, hist, cand, step)
-                loss = _loss(score, parts, cfg, torch.zeros(len(idx), dtype=torch.long, device=dev), None)
+            # RTX 3090 (Ampere) supports BF16 tensor cores; BF16 avoids FP16 gradient scaling.
+            amp_ctx = torch.autocast(device_type="cuda", dtype=torch.bfloat16) if dev == "cuda" and getattr(cfg.compute, "amp", False) else nullcontext()
+            with amp_ctx:
+                if full:
+                    score, parts = model(users, hist, None, step)                       # [B, N] over all items
+                    loss = _expert_loss(model, parts, cfg, pos - 1, not_train, sup) if getattr(model, "staged", False) else _loss(score, parts, cfg, pos - 1, not_train)
+                else:
+                    cand = torch.cat([pos[:, None], torch.from_numpy(neg.sample(inst.y[idx], t.n_neg)).to(dev)], 1)
+                    score, parts = model(users, hist, cand, step)
+                    loss = _loss(score, parts, cfg, torch.zeros(len(idx), dtype=torch.long, device=dev), None)
             (loss / cfg.compute.accum_steps).backward()
             if (si + 1) % cfg.compute.accum_steps == 0 or s + t.batch_size >= len(order):
                 torch.nn.utils.clip_grad_norm_(params, t.clip)
