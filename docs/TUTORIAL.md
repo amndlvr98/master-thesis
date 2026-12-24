@@ -72,6 +72,7 @@ Baselines and AFHE get the same tuning budget (`tune.trials` per tuned model, va
 - **Diagnostic phase:** after `train` and `eval`, `python -m afhe diagnose` checks the implementation (D0-D8). A new claim is made only when D0-D3 pass.
 - **Confirmatory discipline:** `python -m afhe freeze [--tag]` writes the manifest before the confirmatory runs, `python -m afhe deviation "change" --reason "why"` logs every later change,
   `python -m afhe train --tier core` trains only the core experiments, `python -m afhe synthesis --profiles A,B,C` compares data sets.
+- **Long runs on Colab:** `docs/colab-database-safety.md` (verified database snapshots to Drive, `python -m afhe restore`, `scripts/colab_resume.py`, what each step loses at most when the session dies).
 - **Status of the implementation:** `docs/IMPLEMENTATION_STATUS.md` lists what follows the thesis, what is simplified and what is missing.
 
 ## 5. Reading the results

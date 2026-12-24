@@ -87,8 +87,10 @@ class Db:
         self.path = path
         self.con = sqlite3.connect(path, timeout=60)  # worker processes share the file
         self.con.row_factory = sqlite3.Row
+        self.con.execute("PRAGMA busy_timeout=60000")
         self.con.execute("PRAGMA journal_mode=WAL")
-        self.con.execute("PRAGMA synchronous=NORMAL")
+        self.con.execute("PRAGMA synchronous=FULL")      # a committed checkpoint survives the loss of the VM; WAL keeps readers and writers apart (local disk only)
+        self.con.execute("PRAGMA wal_autocheckpoint=1000")
         for v in range(self.con.execute("PRAGMA user_version").fetchone()[0], len(MIGRATIONS)):
             self.con.executescript(MIGRATIONS[v])
             self.con.execute(f"PRAGMA user_version={v + 1}")

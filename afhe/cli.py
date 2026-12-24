@@ -1,15 +1,18 @@
 """Command line:  python -m afhe <command> [--profile P] [--variant V] [--set k=v ...] [--force]"""
 import argparse, faulthandler, json, os, subprocess, sys, time
+from . import backup
 from . import config as C
 from . import s1_data, s2_protocol, s3_embed
 from .db import STAGE_ORDER, Db, db_path
 from .log import Logger
 
 STAGES = {"data": s1_data, "protocol": s2_protocol, "embed": s3_embed}
+BACKED_UP = ("tune", "train", "eval", "analyze", "stats", "diagnose")      # the long-running commands that take periodic database snapshots
 COMMANDS = {"data": "stage 1: raw reviews -> filtered interactions, items, item text", "protocol": "stage 2: split, cold items, segments",
             "embed": "stage 3: frozen text embeddings", "prepare": "stages 1-3", "tune": "stage 5: equal-budget hyper-parameter search (validation)",
             "train": "stage 5: final runs (variants x seeds), weights stored in the database", "eval": "stage 6: full-ranking evaluation of all final runs",
             "diagnose": "diagnostic phase D0-D8 (thesis 9.2): implementation and protocol checks from the database",
+            "restore": "put the newest healthy snapshot of --backup-dir in place of this profile's database (after a lost Colab session)",
             "freeze": "write the freeze manifest before confirmatory runs (thesis 9.8); --tag also sets a git tag", "deviation": "append a change + reason to the deviation log",
             "synthesis": "cross-data-set synthesis of several profiles (H9, H22): --profiles A,B,C", "analyze": "stage 7: gate analysis + behaviour analyses + efficiency",
             "stats": "stage 8: endpoints P1-P4, accuracy endpoints, hypotheses H1-H23, tournament",
@@ -130,7 +133,10 @@ def main(argv=None):
     common.add_argument("--profile", help="profile(s) from Part B of the config, e.g. cpu or colab+main")
     common.add_argument("--variant", help="variant from Part C of the config")
     common.add_argument("--set", nargs="*", default=[], metavar="K=V")
-    common.add_argument("--force", action="store_true", help="redo the stage even if it is up to date")
+    common.add_argument("--force", action="store_true", help="redo the stage even if it is up to date (restore: replace a local database that is not older than the snapshot)")
+    common.add_argument("--backup-dir", help="directory for verified periodic SQLite snapshots (default: backup.dir), e.g. on Google Drive")
+    common.add_argument("--backup-interval", type=float, help="seconds between snapshots (default: backup.interval)")
+    common.add_argument("--backup-keep", type=int, help="snapshots to keep (default: backup.keep)")
     for name, text in COMMANDS.items():
         sub.add_parser(name, parents=[common], help=text)
     sub.choices["fit"].add_argument("--job", required=True)
@@ -162,13 +168,28 @@ def main(argv=None):
     if args.cmd == "synthesis":
         from . import governance
         return print(governance.synthesis(args.config, args.profiles.split(","), args.out))
+    if args.cmd == "restore":                    # before the database is opened: opening would create an empty one
+        directory = args.backup_dir or cfg.backup.dir
+        if not directory:
+            sys.exit("restore needs --backup-dir (or backup.dir in the config)")
+        try:
+            return backup.restore_latest(directory, db_path(cfg), overwrite=args.force) and None
+        except (FileNotFoundError, RuntimeError) as e:
+            sys.exit(f"restore: {e}")
     if args.cmd == "status" and not os.path.exists(db_path(cfg)):
         return print(f"profile {cfg.profile}: no database yet ({os.path.abspath(db_path(cfg))}); run  python -m afhe prepare")
     if args.cmd == "report":
         return cmd_report(args, cfg)
     db = Db(db_path(cfg))
     db.save_config(cfg)
+    snapshots = None
     try:
+        directory = args.backup_dir or cfg.backup.dir
+        if directory and args.cmd in BACKED_UP:
+            interval = args.backup_interval or cfg.backup.interval
+            if interval <= 0:
+                sys.exit("--backup-interval must be greater than zero")
+            snapshots = backup.AutoBackup(db.path, directory, interval, args.backup_keep or cfg.backup.keep).start()
         if args.cmd == "status":
             return cmd_status(cfg, db)
         if args.cmd == "fit":
@@ -210,4 +231,8 @@ def main(argv=None):
                 log.error(str(e))
                 sys.exit(1)
     finally:
-        db.close()
+        try:
+            if snapshots is not None:
+                snapshots.stop(final=True)
+        finally:
+            db.close()

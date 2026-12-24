@@ -23,6 +23,11 @@ paths:
   cache: data/cache       # disposable cache of the sampled raw reviews (the raw file takes minutes to read)
   db_dir: results         # database: <db_dir>/<profile>/afhe.db
 
+backup:                   # verified SQLite snapshots (afhe/backup.py); enabled when `dir` is set or --backup-dir is given (commands tune, train, eval, analyze, stats, diagnose)
+  dir: null               # e.g. /content/drive/MyDrive/master-thesis-outputs/automatic_backups. The working database stays on the VM, the snapshots go to Drive
+  interval: 300           # seconds between snapshots (a hard VM loss repeats at most this much work plus the current epoch)
+  keep: 3                 # snapshots kept (the newest ones)
+
 compute:
   device: auto            # auto | cpu | cuda
   threads: 0              # CPU threads for PyTorch (0 = default)

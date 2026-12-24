@@ -192,7 +192,7 @@ def fit(cfg, data, dev, seed, log=None, desc="", db=None, key=None, epochs=None,
         opt.zero_grad()
         # leak-free edge split (thesis 7.5): in every epoch a random message set builds the graph, the remaining edges supervise the collaborative expert
         keep = torch.rand(len(model.graph.eu), device=dev) < cfg.model.message_frac if getattr(model, "leakfree", False) else None
-        pb = bar(total=-(-len(order) // t.batch_size), desc=f"{desc} epoch {ep}/{E}", unit="batch", leave=False)
+        pb = bar(total=-(-len(order) // t.batch_size), desc=f"{time.strftime('%H:%M:%S')} [{log.stage if log else 'train'}] {desc} epoch {ep}/{E}", unit="batch", leave=False)
         for si, s in enumerate(range(0, len(order), t.batch_size)):
             idx = order[s:s + t.batch_size]
             users, hist, pos = inst.batch(idx, dev)
@@ -218,17 +218,22 @@ def fit(cfg, data, dev, seed, log=None, desc="", db=None, key=None, epochs=None,
                 opt.zero_grad()
             tot, nb = tot + float(loss.item()), nb + 1
             pb.update(1)
+            pb.set_postfix(loss=f"{tot / nb:.4f}")
         pb.close()
+        epoch_sec = time.time() - e0
         v = _val(model, data, cfg, dev) if validate else {"warm": 0.0, "cold": 0.0}
-        info["history"].append({"epoch": ep, "loss": tot / nb, "warm": v["warm"], "cold": v["cold"], "sec": time.time() - e0})
-        if log:
-            el = spent + time.time() - t0
-            log.info(f"epoch {ep:2d}/{E} loss {tot / nb:.4f} | val {t.select}@{t.select_k} warm {v['warm']:.4f} cold {v['cold']:.4f} | {time.time() - e0:.0f}s, "
-                     f"elapsed {fmt_time(el)}, at most {fmt_time(el / ep * (E - ep))} left")
-        if not validate or v["warm"] > best["warm"]:
+        info["history"].append({"epoch": ep, "loss": tot / nb, "warm": v["warm"], "cold": v["cold"], "sec": epoch_sec})
+        improved = not validate or v["warm"] > best["warm"]
+        if improved:
             best, bad, info["best_epoch"] = {**v, "state": _params(model)}, 0, ep
         else:
             bad += 1
+        if log:
+            el = spent + time.time() - t0
+            validation = f"val {t.select}@{t.select_k} warm {v['warm']:.4f} cold {v['cold']:.4f}" if validate else "validation disabled"
+            status = f"best epoch {info['best_epoch']}" + (", improved" if improved else f", patience {bad}/{t.patience}")
+            log.info(f"{desc} epoch {ep}/{E} | loss {tot / max(nb, 1):.4f} | {validation} | {nb} batches, {nb / max(epoch_sec, 1e-9):.2f} batch/s | {epoch_sec:.1f}s | {status} | "
+                     f"elapsed {fmt_time(el)}, ETA {fmt_time(el / max(ep, 1) * max(0, E - ep))}")
         if db is not None and key:
             _save_ckpt(db, key, ep, model, opt, best, bad, info, spent + time.time() - t0)
     model.load_state_dict(best["state"], strict=False)
@@ -318,13 +323,13 @@ def run_job(cfg, db, log, data, job):
     key = run_key(c, job["hp"], job["seed"], job["kind"], data.id)
     assert key == job["key"], "worker configuration differs from the parent (different --profile / --set?)"
     desc = f"{cfg.variant} {'trial ' + str(job['trial'] + 1) if job['kind'] == 'tune' else 's' + str(job['seed'])}"
-    execute(db, c, data, pick_device(cfg, log), job["kind"], job["seed"], job["trial"], job["hp"], key, log if job["kind"] == "final" else None, desc)
+    execute(db, c, data, pick_device(cfg, log), job["kind"], job["seed"], job["trial"], job["hp"], key, log.child("tune" if job["kind"] == "tune" else "train"), desc)
 
 
 def submit(cfg, db, log, data, dev, v, c, kind, seed, trial, hp, key, spawn, desc):
     """Run one job in-process, or (spawn) in a fresh process that is retried if it crashes. The result is read back from the database."""
     if spawn is None or c.family in NO_TRAIN:
-        return execute(db, c, data, dev, kind, seed, trial, hp, key, log.child(f"train {v} s{seed}") if kind == "final" else None, desc)
+        return execute(db, c, data, dev, kind, seed, trial, hp, key, log.child(log.stage), desc)
     for attempt in range(1 + cfg.compute.retries):
         if spawn(v, {"kind": kind, "seed": seed, "trial": trial, "hp": hp, "key": key}) and db.one("SELECT 1 FROM runs WHERE key=? AND status='done'", (key,)):
             return
