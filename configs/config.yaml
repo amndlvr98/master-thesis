@@ -27,6 +27,8 @@ compute:
   device: auto            # auto | cpu | cuda
   threads: 0              # CPU threads for PyTorch (0 = default)
   gpu_mem_fraction: null  # cap on GPU memory (e.g. 0.8); null = none
+  amp: false               # CUDA BF16 autocast; safe on Ampere (RTX 3090) without a GradScaler
+  tf32: true               # allow TF32 matmul/convolution on Ampere+ GPUs
   accum_steps: 1          # gradient accumulation: effective batch = train.batch_size x accum_steps
   isolate: true           # run every tuning trial / final run in its own process: a crash (out of memory, native error) cannot take the whole stage down
   retries: 2              # an isolated job that crashes is retried this often, continuing from its last epoch checkpoint
@@ -276,6 +278,18 @@ profiles:
     compute.device: cuda
     data.user_sample_pct: 8
     data.max_users: 20000
+  rtx3090:                # Colab Pro / dedicated RTX 3090 (combine: --profile colab+rtx3090)
+    compute.device: cuda
+    compute.amp: true
+    compute.tf32: true
+    compute.threads: 8
+    compute.isolate: false
+    compute.gpu_mem_fraction: null
+    data.user_sample_pct: 100
+    data.max_users: null
+    embed.batch_size: 256
+    train.batch_size: 512
+    eval.batch_users: 128
   main:                   # MODIFIER: thesis-scale settings (e.g. colab+main); thesis 8.2 / appendix B: 5 seeds, 40 trials, up to 200 epochs with patience 10, K = 5 folds
     train.seeds: [1, 2, 3, 4, 5]
     tune.trials: 40
