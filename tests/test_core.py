@@ -7,6 +7,7 @@ import pytest
 import torch
 from afhe import config as C
 from afhe.metrics import macro_weights
+from afhe import governance
 from afhe.metrics import set_rows
 from afhe.s2_protocol import Protocol, build_future, build_temporal, segment_ids, with_validation
 from afhe.s4_models import BIN_EDGES, Fuser, Graph, bin_of
@@ -74,6 +75,13 @@ def test_future_window_protocol_and_set_metrics():
     rows = {m: v for _, m, v, _ in set_rows(np.array([[1, 2, 3]]), [[2, 9]], [3])}
     assert rows["set_precision@3"] == pytest.approx(1 / 3) and rows["set_recall@3"] == pytest.approx(0.5) and rows["set_map@3"] == pytest.approx(0.25)
     assert rows["set_ndcg@3"] == pytest.approx((1 / np.log2(3)) / (1 + 1 / np.log2(3)))
+
+
+def test_freeze_manifest_lists_every_experiment_and_its_tier():
+    cfg = C.load(profile="selftest")
+    m = governance.manifest(cfg)
+    assert set(m["tiers"]) == set(cfg.train.variants) and set(m["tiers"].values()) <= {"core", "extended"} and m["tiers"]["afhe"] == "core"
+    assert m["hypotheses"]["H8"] == "confirmatory" and m["hypotheses"]["H15"] == "exploratory" and len(m["config_hash"]) == 16
 
 
 def test_multiplicity_corrections():

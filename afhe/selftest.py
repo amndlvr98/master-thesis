@@ -97,7 +97,10 @@ def post(db, cfg):
     s6_eval.run(cfg, db, q("eval"))
     s7_analyze.run(cfg, db, q("analyze"))
     s8_stats.run(cfg, db, q("stats"))
+    from . import diagnose
+    diagnose.run(cfg, db, q("diagnose"))
     n_runs = db.scalar("SELECT COUNT(*) FROM runs WHERE kind='final'")
+    assert {"D1", "D2", "D4", "D5", "D6"} <= {x[0] for x in db.all("SELECT DISTINCT step FROM diagnostics")}, "diagnostic phase wrote no rows"
     assert db.scalar("SELECT COUNT(DISTINCT run_id) FROM ranks") == n_runs, "ranks missing for some runs"
     assert db.scalar("SELECT COUNT(DISTINCT run_id) FROM ranks WHERE split='test@cold'") == n_runs, "cold-pool ranks missing for some runs"
     assert db.scalar("SELECT COUNT(*) FROM metrics WHERE split='test' AND segment='warm_macro' AND metric='ndcg@10'") == n_runs, "warm-macro NDCG missing"
