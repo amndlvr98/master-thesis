@@ -127,6 +127,7 @@ def validate(cfg):
         assert v in ("p", "c", "b"), f"eval.adjust.{v}: views are p, c, b"
     assert m.cold_history in ("content", "drop", "unknown") and cfg.fuse.user_summary in ("state", "text"), "model.cold_history / fuse.user_summary invalid"
     assert t.loss in ("full", "sampled", "bpr", "bce") and 0 <= t.label_smoothing < 1, f"train.loss={t.loss!r} (full | sampled | bpr | bce); 0 <= label_smoothing < 1"
+    assert cfg.fuse.cv_epochs >= 1 and cfg.fuse.checkpoint_every >= 0 and cfg.fuse.cv_examples >= 0, "fuse.cv_epochs >= 1, fuse.checkpoint_every >= 0, fuse.cv_examples >= 0"
     assert t.select in ("ndcg", "recall", "mrr"), f"train.select={t.select!r}"
     assert t.select_k >= 1 and not (t.logq and t.loss != "sampled"), "train.select_k >= 1; train.logq needs train.loss: sampled"
     assert 0 <= m.expert_dropout < 1, "model.expert_dropout in [0, 1)"

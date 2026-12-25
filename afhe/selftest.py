@@ -58,6 +58,40 @@ VARIANTS = ["popularity", "knn", "prior", "gru4rec", "sasrec", "sasrec_text", "l
             "ao25_early_fusion_only", "ao26_no_whiten", "ao24_layers0"]
 
 
+def resume_gate(db, cfg_of, data):
+    """A crash in the middle of gate training costs at most `fuse.checkpoint_every` batches: crash the gate on purpose, restart with the same key and compare the result with an
+    uninterrupted run (the expert nets are restored from their finished checkpoints, the gate continues at the saved batch)."""
+    from . import s5_fuse as gate_stage
+    from .checkpoint import Checkpoints
+    c = cfg_of("afhe")
+    clean = gate_stage.fit_staged(c, data, "cpu", 7, None, "", db, "gate-resume-clean")[1]["val_warm"]
+    real, calls = gate_stage._loss, [0]
+
+    def crash(*args, **kwargs):
+        calls[0] += 1
+        if calls[0] == 5:
+            raise KeyboardInterrupt("simulated crash")
+        return real(*args, **kwargs)
+    gate_stage._loss = crash
+    try:
+        try:
+            gate_stage.fit_staged(c, data, "cpu", 7, None, "", db, "gate-resume-crash")
+        except KeyboardInterrupt:
+            pass
+        else:
+            raise AssertionError("the simulated crash did not happen: the gate trained on fewer than 5 batches")
+    finally:
+        gate_stage._loss = real
+    saved = Checkpoints(db, "gate-resume-crash/gate/cv0").load()
+    assert saved is not None and (saved["ep"], saved["batch"]) == (1, c.fuse.checkpoint_every), "the interrupted gate step left no mid-epoch checkpoint"
+    assert Checkpoints(db, "gate-resume-crash/base").load()["ep"] >= 1, "the finished expert step left no checkpoint"
+    resumed = gate_stage.fit_staged(c, data, "cpu", 7, None, "", db, "gate-resume-crash")[1]["val_warm"]
+    assert abs(resumed - clean) < 1e-4, f"resumed gate training differs from an uninterrupted run ({resumed} vs {clean})"
+    for key in ("gate-resume-clean", "gate-resume-crash"):
+        Checkpoints(db, key).drop()
+    assert db.scalar("SELECT COUNT(*) FROM ckpt WHERE key LIKE 'gate-resume-%'") == 0, "checkpoints were not dropped with their prefix"
+
+
 def models(db, cfg, sets):
     """Stages 4-5: tune AFHE (2 trials), train one run of every model family / ablation (staged ones with cross-fitted gates), check storage and restore."""
     from . import s5_train as S
@@ -78,6 +112,7 @@ def models(db, cfg, sets):
     from .cli import make_spawn
     n = S.train(cfg, cfg_of, db, quiet("train"), data, ["gru4rec"], [2], spawn=make_spawn(types.SimpleNamespace(config=C.CONFIG_PATH, profile="selftest", set=sets)))
     assert n == 1 and db.scalar("SELECT COUNT(*) FROM runs WHERE variant='gru4rec' AND seed=2 AND kind='final'") == 1, "isolated worker process did not store its run"
+    resume_gate(db, cfg_of, data)
     c1, c2 = C.load(profile="selftest", variant="sasrec", sets=sets + ["train.epochs=1"]), C.load(profile="selftest", variant="sasrec", sets=sets + ["train.epochs=2"])
     _, i1 = S.fit(c1, data, "cpu", 1, db=db, key="resume-test")
     _, i2 = S.fit(c2, data, "cpu", 1, db=db, key="resume-test")

@@ -206,6 +206,9 @@ fuse:
   max_examples: 20000     # pseudo-cold targets (all folds together) / in-sample targets used to train the gate
   count_features: true    # false: the gate does not see counts, availability strength, lambda or reliability tables (AO9)
   gamma_train: 1.0        # prior strength during gate training; the final gamma* is chosen by the operating-point rule in stage 6
+  checkpoint_every: 200   # gate training saves its state every this many batches and after every epoch (0 = epochs only); a restart continues at the exact batch
+  cv_epochs: 10           # inner cross-validation: epochs per fold; the final gate then trains the best epoch count among them (at most this many)
+  cv_examples: 8000       # inner cross-validation uses at most this many gate targets (0 = all); the final gate always uses all of them
   inner_folds: 3          # thesis 7.9: an inner K-fold over the gate targets (split by user) chooses the number of gate epochs; < 2 = one holdout split (`holdout`)
   user_summary: state     # psi_u = W h_u from the sequence state (thesis 7.8) | text (mean whitened history text: identical feature space for fold and final experts)
   train_prior: true       # stage 2 also trains the prior weights: b' = softplus(w) b + v.r (thesis 7.9); false = prior frozen from stage 1
@@ -340,6 +343,8 @@ profiles:
     model.d_t: 16
     fuse.folds: 2
     fuse.inner_folds: 2
+    fuse.cv_epochs: 2
+    fuse.checkpoint_every: 3
     fuse.epochs: 2
     fuse.max_examples: 400
     fuse.batch_users: 16

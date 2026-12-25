@@ -14,6 +14,7 @@ from .config import fingerprint
 from .constants import COLD, COLLABORATIVE, WARM_IDS
 from .metrics import rank_instances, summarize
 from .progress import bar, fmt_time
+from .checkpoint import Checkpoints
 from .s2_protocol import subsample_users, with_validation
 from .s4_models import Fused, build_model
 
@@ -151,11 +152,9 @@ def _params(model):
     return {k: v.detach().cpu().clone() for k, v in model.state_dict().items() if k in names}
 
 
-def _save_ckpt(db, key, ep, model, opt, best, bad, info, spent):
-    buf = io.BytesIO()
-    torch.save({"model": _params(model), "opt": opt.state_dict(), "best": best, "bad": bad, "hist": info["history"], "best_epoch": info["best_epoch"], "ep": ep, "spent": spent}, buf)
-    db.run("INSERT OR REPLACE INTO ckpt(key, epoch, data) VALUES (?,?,?)", (key, ep, buf.getvalue()))
-    db.commit()
+def _state(model, opt, best, bad, info, ep, spent):
+    """What an epoch checkpoint of `fit` holds (the format of checkpoints written before afhe/checkpoint.py is the same)."""
+    return {"model": _params(model), "opt": opt.state_dict(), "best": best, "bad": bad, "hist": info["history"], "best_epoch": info["best_epoch"], "ep": ep, "spent": spent}
 
 
 def fit(cfg, data, dev, seed, log=None, desc="", db=None, key=None, epochs=None, validate=True):
@@ -163,7 +162,7 @@ def fit(cfg, data, dev, seed, log=None, desc="", db=None, key=None, epochs=None,
     database and an interrupted job continues from it. epochs / validate=False: train a fixed number of epochs without validation (the item-blocked
     fold experts of stage 1 reuse the epoch count chosen for the base experts). Returns (model, info)."""
     torch.manual_seed(seed)
-    t, rng, t0 = cfg.train, np.random.default_rng(seed), time.time()
+    t, t0 = cfg.train, time.time()
     E = epochs or t.epochs
     model = build_model(cfg, data, bare=True).to(dev)
     params = [q for q in model.parameters() if q.requires_grad]
@@ -176,9 +175,9 @@ def fit(cfg, data, dev, seed, log=None, desc="", db=None, key=None, epochs=None,
     best, bad, start, spent = {"warm": -1.0, "cold": 0.0, "state": None}, 0, 1, 0.0
     full = t.loss == "full" or getattr(model, "staged", False)        # experts of the staged scheme always use the full softmax
     not_train = torch.from_numpy(data.p.counts[1:] == 0).to(dev)[None, :]   # full softmax runs over TRAINING items only (no held-out item identity leaks)
-    ck = db.one("SELECT data FROM ckpt WHERE key=?", (key,)) if db is not None and key else None
-    if ck is not None:
-        s = torch.load(io.BytesIO(ck["data"]), map_location=dev)
+    ck = Checkpoints(db, key, log)
+    s = ck.load(dev)
+    if s is not None:
         model.load_state_dict(s["model"], strict=False)
         opt.load_state_dict(s["opt"])
         best, bad, info["history"], info["best_epoch"], start, spent = s["best"], s["bad"], s["hist"], s["best_epoch"], s["ep"] + 1, s["spent"]
@@ -187,7 +186,10 @@ def fit(cfg, data, dev, seed, log=None, desc="", db=None, key=None, epochs=None,
     for ep in range(start, E + 1):
         if bad >= t.patience:
             break
-        e0, order, tot, nb = time.time(), rng.permutation(len(inst)), 0.0, 0
+        # every random choice of an epoch is a function of (seed, epoch): a resumed epoch sees the batches, negatives and masks it would have seen without the interruption
+        torch.manual_seed(seed * 1_000_003 + ep)
+        neg.rng = np.random.default_rng([seed, ep, 1])
+        e0, order, tot, nb = time.time(), np.random.default_rng([seed, ep]).permutation(len(inst)), 0.0, 0
         model.train()
         opt.zero_grad()
         # leak-free edge split (thesis 7.5): in every epoch a random message set builds the graph, the remaining edges supervise the collaborative expert
@@ -234,8 +236,7 @@ def fit(cfg, data, dev, seed, log=None, desc="", db=None, key=None, epochs=None,
             status = f"best epoch {info['best_epoch']}" + (", improved" if improved else f", patience {bad}/{t.patience}")
             log.info(f"{desc} epoch {ep}/{E} | loss {tot / max(nb, 1):.4f} | {validation} | {nb} batches, {nb / max(epoch_sec, 1e-9):.2f} batch/s | {epoch_sec:.1f}s | {status} | "
                      f"elapsed {fmt_time(el)}, ETA {fmt_time(el / max(ep, 1) * max(0, E - ep))}")
-        if db is not None and key:
-            _save_ckpt(db, key, ep, model, opt, best, bad, info, spent + time.time() - t0)
+        ck.save(_state(model, opt, best, bad, info, ep, spent + time.time() - t0), ep)
     model.load_state_dict(best["state"], strict=False)
     return model, {**info, "val_warm": best["warm"], "val_cold": best["cold"], "seconds": spent + time.time() - t0}
 
@@ -313,8 +314,7 @@ def execute(db, c, data, dev, kind, seed, trial, hp, key, log=None, desc=""):
         refit = fit_refit(c, data, dev, seed, info, model, log, db, key)
         refit_blob = b"" if refit is None else pack(refit)
     record_run(db, c, kind, seed, trial, hp, key, data.id, info, pack(model) if final and info["n_params"] else None, refit_blob)
-    db.run("DELETE FROM ckpt WHERE key=? OR key LIKE ?", (key, key + "/%"))     # staged jobs keep one checkpoint per expert net (key/base, key/f0 ...)
-    db.commit()
+    Checkpoints(db, key).drop()               # a staged job keeps one checkpoint per step (key/base, key/f0 ..., key/gate/...)
 
 
 def run_job(cfg, db, log, data, job):

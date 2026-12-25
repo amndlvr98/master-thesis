@@ -9,6 +9,7 @@ import dataclasses, time, types
 import numpy as np
 import torch
 import torch.nn.functional as F
+from .checkpoint import Checkpoints
 from .constants import COLLABORATIVE
 from .metrics import pad_batch
 from .progress import bar
@@ -90,35 +91,64 @@ def _loss(fuser, net, chunk, data, dev, lam_h, mask_frac=0.0):
     return loss + lam_h * (g * torch.log(g + 1e-9)).sum(-1).mean() if lam_h > 0 and g is not None else loss
 
 
-def _fit_gate(cfg, data, train, held, dev, seed, epochs, patience, log):
+def _fit_gate(cfg, data, train, held, dev, seed, epochs, patience, log, ck=None):
     """Train a fresh Fuser on `train` for at most `epochs` epochs. Its reliability tables come from `train` only. With `held` and a patience the best epoch on the
-    held-out targets is restored. -> (fuser, [held-out cross-entropy after every epoch])."""
-    f, rng = cfg.fuse, np.random.default_rng(seed)
+    held-out targets is restored. -> (fuser, [held-out cross-entropy after every epoch]).
+    Resumable (`ck`, afhe/checkpoint.py): the state is saved every `fuse.checkpoint_every` batches and after every epoch; the order of the batches of epoch e is a function of
+    (seed, e), so a restart continues at the exact batch. A finished step is stored as `done` and returned without any work."""
+    f, ck = cfg.fuse, ck or Checkpoints(None, None)
     torch.manual_seed(seed)
     fuser = Fuser(cfg, data).to(dev)
-    fill_rho(fuser, train, data, dev, f.batch_users, rng, f.mask_frac)
+    state = ck.load(dev)
+    if state is not None and state.get("done"):
+        fuser.load_state_dict(state["fuser"])
+        return fuser.eval(), state["curve"]
+    if state is None:
+        fill_rho(fuser, train, data, dev, f.batch_users, np.random.default_rng(seed), f.mask_frac)
     params = [q for q in fuser.parameters() if q.requires_grad]
     if cfg.model.gate == "rrf" or not params:
         return fuser.eval(), []
-    opt, lam_h, bad, curve = torch.optim.Adam(params, lr=f.lr), cfg.train.lambda_entropy, 0, []
-    best = (float("inf"), {k: v.detach().clone() for k, v in fuser.state_dict().items()})
-    for ep in range(1, epochs + 1):
+    opt, lam_h = torch.optim.Adam(params, lr=f.lr), cfg.train.lambda_entropy
+    best, bad, curve, first_epoch, first_batch = (float("inf"), {k: v.detach().clone() for k, v in fuser.state_dict().items()}), 0, [], 1, 0
+    if state is not None:
+        fuser.load_state_dict(state["fuser"])
+        opt.load_state_dict(state["opt"])
+        best, bad, curve, first_epoch, first_batch = state["best"], state["bad"], state["curve"], state["ep"], state["batch"]
+        if log:
+            log.info(f"gate: continuing at epoch {first_epoch}, batch {first_batch}")
+    snapshot = lambda ep, batch: ck.save({"fuser": fuser.state_dict(), "opt": opt.state_dict(), "best": best, "bad": bad, "curve": curve, "ep": ep, "batch": batch}, ep)
+    for ep in range(first_epoch, epochs + 1):
+        if patience and held and bad >= patience:
+            break
         fuser.train()
-        for net, chunk in bar(_batches(train, f.batch_users, rng), desc=f"gate epoch {ep}/{epochs}", unit="batch", leave=False):
+        torch.manual_seed(seed * 1_000_003 + ep)
+        order = _batches(train, f.batch_users, np.random.default_rng([seed, ep]))
+        skip = first_batch if ep == first_epoch else 0
+        pb = bar(total=len(order), desc=f"{time.strftime('%H:%M:%S')} gate epoch {ep}/{epochs}", unit="batch", leave=False)
+        pb.update(skip)
+        for i, (net, chunk) in enumerate(order):
+            if i < skip:
+                continue
             opt.zero_grad()
             _loss(fuser, net, chunk, data, dev, lam_h, f.mask_frac).backward()
             torch.nn.utils.clip_grad_norm_(params, cfg.train.clip)
             opt.step()
+            pb.update(1)
+            if f.checkpoint_every and (i + 1) % f.checkpoint_every == 0 and i + 1 < len(order):
+                snapshot(ep, i + 1)
+        pb.close()
         fuser.eval()
         with torch.no_grad():
-            losses = [float(_loss(fuser, net, chunk, data, dev, 0.0)) for net, chunk in _batches(held, f.batch_users, rng) if len(chunk)]
+            losses = [float(_loss(fuser, net, chunk, data, dev, 0.0)) for net, chunk in _batches(held, f.batch_users, np.random.default_rng([seed, ep, 9])) if len(chunk)]
         curve.append(float(np.mean(losses)) if losses else 0.0)
         if patience and held:
             best, bad = ((curve[-1], {k: v.detach().clone() for k, v in fuser.state_dict().items()}), 0) if curve[-1] < best[0] else (best, bad + 1)
-            if bad >= patience:
-                break
+        if log:
+            log.info(f"gate epoch {ep}/{epochs}: held-out cross-entropy {curve[-1]:.4f}")
+        snapshot(ep + 1, 0)
     if patience and held:
         fuser.load_state_dict(best[1])
+    ck.save({"done": True, "fuser": fuser.state_dict(), "curve": curve}, len(curve))
     return fuser.eval(), curve
 
 
@@ -128,29 +158,39 @@ def _by_user(srcs, k, K, seed):
     return [(net, part(ex, False)) for net, ex in srcs], [(net, part(ex, True)) for net, ex in srcs]
 
 
-def train_fuser(cfg, data, srcs, dev, seed, log):
-    """Stage 2. srcs = [(frozen expert net, [(user, history, target)])].
-    fuse.inner_folds >= 2 (thesis 7.9): an inner K-fold over the gate targets, split by user, picks the number of epochs with the lowest mean held-out cross-entropy;
-    the final gate is then trained on all targets for that many epochs. Otherwise a share `fuse.holdout` is held out for early stopping."""
-    f, rng = cfg.fuse, np.random.default_rng(seed)
+def _subsample(srcs, cap, seed):
+    """At most `cap` targets in total, the same share of every source (reproducible): the cross-validation that picks the epoch count does not need all of them."""
+    total = sum(len(ex) for _, ex in srcs)
+    if not cap or total <= cap:
+        return srcs
+    rng = np.random.default_rng([seed, 5])
+    return [(net, [ex[i] for i in np.sort(rng.choice(len(ex), int(round(len(ex) * cap / total)), replace=False))] if len(ex) else ex) for net, ex in srcs]
+
+
+def train_fuser(cfg, data, srcs, dev, seed, log, ck=None):
+    """Stage 2. srcs = [(frozen expert net, [(user, history, target)])]. `ck` = the checkpoints of the gate step; every part below has its own child key.
+    fuse.inner_folds >= 2 (thesis 7.9): an inner K-fold over (at most `fuse.cv_examples` of) the gate targets, split by user, trains `fuse.cv_epochs` epochs per fold and picks the number
+    of epochs with the lowest mean held-out cross-entropy; the final gate is then trained on all targets for that many epochs. Otherwise a share `fuse.holdout` is held out for early stopping."""
+    f, ck = cfg.fuse, ck or Checkpoints(None, None)
+    rng = np.random.default_rng(seed)
     for net, _ in srcs:
         net.eval()
     if f.inner_folds >= 2 and cfg.model.gate != "rrf":
-        curves = []
+        cv, curves = _subsample(srcs, f.cv_examples, seed), []
         for k in range(f.inner_folds):
-            train, held = _by_user(srcs, k, f.inner_folds, seed)
-            curves.append(_fit_gate(cfg, data, train, held, dev, seed + k, f.epochs, None, log)[1])
+            train, held = _by_user(cv, k, f.inner_folds, seed)
+            curves.append(_fit_gate(cfg, data, train, held, dev, seed + k, f.cv_epochs, None, log, ck.child(f"cv{k}"))[1])
         mean = np.mean(curves, 0)
         epochs = int(np.argmin(mean)) + 1
         if log:
-            log.info(f"gate: inner {f.inner_folds}-fold cross-validation picks {epochs} of {f.epochs} epochs (held-out cross-entropy {mean[epochs - 1]:.4f})")
-        return _fit_gate(cfg, data, srcs, [], dev, seed, epochs, None, log)[0]
+            log.info(f"gate: inner {f.inner_folds}-fold cross-validation picks {epochs} of {f.cv_epochs} epochs (held-out cross-entropy {mean[epochs - 1]:.4f})")
+        return _fit_gate(cfg, data, srcs, [], dev, seed, epochs, None, log, ck.child("final"))[0]
     tr, ho = [], []
     for net, ex in srcs:
         perm, k = rng.permutation(len(ex)), int(len(ex) * f.holdout)
         ho.append((net, [ex[i] for i in perm[:k]]))
         tr.append((net, [ex[i] for i in perm[k:]]))
-    fuser, curve = _fit_gate(cfg, data, tr, ho, dev, seed, f.epochs, f.patience, log)
+    fuser, curve = _fit_gate(cfg, data, tr, ho, dev, seed, f.epochs, f.patience, log, ck.child("holdout"))
     if log and curve:
         log.info(f"gate: held-out cross-entropy {min(curve):.4f} after {len(curve)} epochs")
     return fuser
@@ -175,7 +215,7 @@ def fit_staged(cfg, data, dev, seed, log=None, desc="", db=None, key=None):
         srcs.append((base, train_examples(p, data.L, lambda i: True, f.max_examples, rng)))
     if log:
         log.info(f"gate training on {sum(len(e) for _, e in srcs):,} {'out-of-fold' if f.crossfit else 'in-sample'} targets")
-    fuser = train_fuser(cfg, data, srcs, dev, seed, log)
+    fuser = train_fuser(cfg, data, srcs, dev, seed, log, Checkpoints(db, key).child("gate"))
     model = Fused(base, fuser).eval()
     v = _val(model, data, cfg, dev)
     n_gate = sum(q.numel() for q in fuser.parameters() if q.requires_grad)

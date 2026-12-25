@@ -34,8 +34,14 @@ class Adjust(nn.Module):
 BIN_EDGES = (1, 2, 3, 4, 5, 6, 11, 21, 51)   # count bins n = 0, 1, 2, 3, 4, 5, 6-10, 11-20, 21-50, >50 (thesis 7.18b); also the bins of the reliability tables
 
 
+_EDGES = {}     # the bin boundaries as a tensor per (device, dtype): built once, not for every batch
+
+
 def bin_of(n):
-    return torch.bucketize(n, torch.tensor(BIN_EDGES, device=n.device, dtype=n.dtype), right=True)
+    key = (n.device, n.dtype)
+    if key not in _EDGES:
+        _EDGES[key] = torch.tensor(BIN_EDGES, device=n.device, dtype=n.dtype)
+    return torch.bucketize(n.contiguous(), _EDGES[key], right=True)
 
 
 class Fuser(nn.Module):
