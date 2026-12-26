@@ -1,6 +1,7 @@
 """Progress helpers. Worker processes report structured events to the coordinator when configured."""
 import json
 import os
+import sys
 
 
 class _Off:
@@ -65,7 +66,7 @@ def bar(iterable=None, total=None, desc="", unit="it", leave=True, position=0, l
         from tqdm import tqdm
     except ImportError:
         return _Off(iterable)
-    return tqdm(iterable, total=total, desc=desc, unit=unit, leave=leave, position=position, mininterval=0.5,
+    return tqdm(iterable, total=total, desc=desc, unit=unit, leave=leave, position=position, file=sys.stdout, mininterval=0.5,
                 dynamic_ncols=True, bar_format="{desc}: {percentage:3.0f}%|{bar:20}| {n_fmt}/{total_fmt} [{elapsed}<{remaining}, {rate_fmt}]")
 
 
