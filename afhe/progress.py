@@ -22,10 +22,15 @@ class _Off:
 
 class _Reporter(_Off):
     """Batch-level progress reporter; never writes terminal control sequences."""
-    def __init__(self, path, total, desc, unit):
-        super().__init__()
+    def __init__(self, path, iterable, total, desc, unit):
+        super().__init__(iterable)
         self.path, self.total, self.desc, self.unit, self.n = path, total, desc, unit, 0
         self._emit()
+
+    def __iter__(self):
+        for item in self.it if self.it is not None else ():
+            self.update(1)
+            yield item
 
     def _emit(self):
         event = {"total": self.total, "desc": self.desc, "unit": self.unit, "n": self.n}
@@ -48,7 +53,7 @@ def bar(iterable=None, total=None, desc="", unit="it", leave=True, position=0):
     # Isolated workers send progress data to the parent; only the parent owns the TTY.
     report_path = os.environ.get("AFHE_PROGRESS_FILE")
     if report_path:
-        return _Reporter(report_path, total, desc, unit)
+        return _Reporter(report_path, iterable, total, desc, unit)
     if os.environ.get("AFHE_NO_BAR"):
         return _Off(iterable)
     try:
