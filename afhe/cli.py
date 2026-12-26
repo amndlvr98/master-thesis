@@ -83,7 +83,7 @@ def make_spawn(args, cfg, parallel=1):
                                 encoding="utf-8", errors="replace", bufsize=1)
         try:
             for line in proc.stdout:
-                line = line.rstrip("\\r\\n")
+                line = line.rstrip("\r\n")
                 if not line:
                     continue
                 try:
