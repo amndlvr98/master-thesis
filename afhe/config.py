@@ -132,6 +132,7 @@ def validate(cfg):
     assert t.epochs >= 1 and t.batch_size >= 1 and 0 <= t.neg_uniform_mix <= 1, "train.epochs / batch_size / neg_uniform_mix invalid"
     assert all(0 <= t[k] < 1 for k in ("p_cold", "p_hist", "edge_dropout")), "train.p_cold / p_hist / edge_dropout must be in [0,1)"
     assert cfg.compute.device in ("auto", "cpu", "cuda") and cfg.compute.accum_steps >= 1, "compute.device / accum_steps invalid"
+    assert cfg.compute.parallel >= 1 and cfg.compute.retries >= 0, "compute.parallel must be >= 1 and compute.retries >= 0"
     assert cfg.tune.trials >= 1 and cfg.eval.batch_users >= 1, "tune.trials / eval.batch_users must be >= 1"
     assert cfg.eval.ks and cfg.stats.bootstrap >= 100 and 0 < cfg.stats.alpha < 1 and cfg.stats.delta_rel > 0, "eval / stats settings invalid"
 
