@@ -50,10 +50,12 @@ memory and throughput. `--parallel N` overrides `compute.parallel`.
   automatically limited to `0.9 / parallel` of the GPU allocator budget
   (30% each with three workers), leaving 10% headroom. An explicit
   `compute.gpu_mem_fraction` setting or CLI override takes precedence.
-- The parent process owns the only visible progress bar. Worker subprocesses
-  disable their local `tqdm` bars, and the parent advances the overall bar as
-  each job finishes. This avoids competing terminal redraws and flicker while
-  retaining live progress during parallel execution.
+- Progress display: the coordinator renders one overall stage bar and one
+  persistent bar per worker lane. Each worker bar advances as that worker
+  finishes its assigned jobs, so you can see which lanes are progressing and
+  how much work remains in each. Worker subprocesses keep their own terminal
+  bars disabled; this avoids competing redraws and flicker from multiple
+  processes writing to the same terminal.
 
 ## Choosing a useful number
 
