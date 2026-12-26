@@ -54,6 +54,12 @@ def make_spawn(args, cfg, parallel=1):
         # An explicit compute.threads setting always takes precedence.
         if not cfg.compute.threads and not any(x.startswith("compute.threads=") for x in overrides):
             overrides.append(f"compute.threads={max(1, (os.cpu_count() or 1) // max(1, parallel))}")
+        # Give each CUDA worker an equal allocator budget, leaving 10% headroom
+        # for the display/runtime and CUDA context. Explicit config/CLI values win.
+        has_mem_override = any(x.startswith("compute.gpu_mem_fraction=") for x in overrides)
+        if (parallel > 1 and cfg.compute.device in ("cuda", "auto")
+                and cfg.compute.gpu_mem_fraction is None and not has_mem_override):
+            overrides.append(f"compute.gpu_mem_fraction={0.9 / parallel:.6f}")
         cmd += (["--profile", args.profile] if args.profile else []) + (["--set", *overrides] if overrides else [])
         return subprocess.run(cmd).returncode == 0
     return spawn
