@@ -53,6 +53,11 @@ def bar(iterable=None, total=None, desc="", unit="it", leave=True, position=0, l
     # Isolated workers send progress data to the parent; only the parent owns the TTY.
     report_path = os.environ.get("AFHE_PROGRESS_FILE")
     if report_path:
+        if total is None and iterable is not None:
+            try:
+                total = len(iterable)
+            except (TypeError, AttributeError):
+                pass
         return _Reporter(report_path, iterable, total, desc, unit, level)
     if os.environ.get("AFHE_NO_BAR"):
         return _Off(iterable)
