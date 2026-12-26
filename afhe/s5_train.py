@@ -379,29 +379,43 @@ def _isolated_worker(cfg, spawn, variant, job, desc):
 
 
 def _parallel_workers(cfg, spawn, jobs, parallel, log):
-    """Bounded process fan-out. Only the coordinator touches its Db connection."""
+    """Distribute pending jobs evenly across fixed worker lanes.
+
+    Each lane runs its jobs sequentially, so no more than 'parallel' training
+    subprocesses are alive. Round-robin assignment spreads variants/seeds
+    across lanes while keeping each lane's job count within one. Only the
+    coordinator touches its Db connection.
+    """
     from concurrent.futures import ThreadPoolExecutor, as_completed
     if parallel < 1:
         raise ValueError("--parallel must be >= 1")
     if parallel > 1 and spawn is None:
         raise ValueError("parallel jobs require isolated worker processes; enable compute.isolate")
-    failures = []
-    with ThreadPoolExecutor(max_workers=parallel, thread_name_prefix="afhe-worker") as pool:
-        futures = {
-            pool.submit(_isolated_worker, cfg, spawn, v, job, desc): (v, job, desc)
-            for v, job, desc in jobs
-        }
-        for future in as_completed(futures):
-            v, job, desc = futures[future]
-            try:
-                ok = future.result()
-            except Exception as exc:
-                ok = False
-                log.warn(f"{desc}: worker launcher raised {exc!r}")
-            if not ok:
-                failures.append(desc)
+
+    lanes = [[] for _ in range(min(parallel, len(jobs)))]
+    for index, item in enumerate(jobs):
+        lanes[index % len(lanes)].append(item)
+    log.info("balanced worker assignment: " + ", ".join(
+        f"worker {i + 1}: {len(lane)} jobs" for i, lane in enumerate(lanes)))
+
+    def run_lane(worker_id, lane):
+        failed = []
+        for v, job, desc in lane:
+            if _isolated_worker(cfg, spawn, v, job, desc):
+                log.info(f"worker {worker_id}: {desc} finished")
             else:
-                log.info(f"{desc}: worker finished")
+                failed.append(desc)
+                log.warn(f"worker {worker_id}: {desc} failed after retries")
+        return failed
+
+    failures = []
+    with ThreadPoolExecutor(max_workers=len(lanes), thread_name_prefix="afhe-worker") as pool:
+        futures = [pool.submit(run_lane, i + 1, lane) for i, lane in enumerate(lanes)]
+        for future in as_completed(futures):
+            try:
+                failures.extend(future.result())
+            except Exception as exc:
+                failures.append(f"worker lane error: {exc!r}")
     if failures:
         raise RuntimeError("parallel jobs failed after retries: " + ", ".join(failures))
 
