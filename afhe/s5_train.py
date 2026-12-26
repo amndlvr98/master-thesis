@@ -413,7 +413,7 @@ def tune(cfg, cfg_of, db, log, data, names, spawn=None, parallel=1):
     if parallel < 1:
         raise ValueError("--parallel must be >= 1")
     if parallel > 1 and spawn is None:
-        raise ValueError("parallel tuning requires compute.isolate=true")
+        raise ValueError("parallel tuning requires the CLI isolated-worker coordinator")
 
     # Build one global queue across all requested models. This keeps every worker
     # busy even when one model has fewer trials than the configured worker count.
@@ -481,7 +481,7 @@ def train(cfg, cfg_of, db, log, data, names, seeds, spawn=None, parallel=1):
     if parallel < 1:
         raise ValueError("--parallel must be >= 1")
     if parallel > 1 and spawn is None:
-        raise ValueError("parallel training requires compute.isolate=true")
+        raise ValueError("parallel training requires the CLI isolated-worker coordinator")
     pending = []
     for v, vc in plan:
         hp = {} if vc.family in NO_TUNE else best_hp(db, cfg, v, vc.family, data)
