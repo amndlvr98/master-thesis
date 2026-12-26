@@ -4,7 +4,7 @@ plus, for AFHE, auxiliary branch losses (lambda_aux) and a gate-entropy term (la
 simulated cold start (items masked with probability p_cold, history IDs with p_hist) and LightGCN edge dropout.
 Tuning: the same random-search budget on validation for every model (objective = warm + cold validation NDCG@10); the best
 hyper-parameters are stored per model. Final runs: every variant x seed with its tuned hyper-parameters. Runs and weights live in the DB."""
-import io, json, os, tempfile, time, types
+import io, json, os, sys, tempfile, time, types
 from contextlib import nullcontext
 import numpy as np
 import torch
@@ -368,6 +368,15 @@ def best_hp(db, cfg, name, family, data):
     return None
 
 
+def _terminal_write(message):
+    """Write a log line above tqdm bars on the coordinator-owned terminal."""
+    try:
+        from tqdm import tqdm
+        tqdm.write(str(message), file=sys.stdout)
+    except ImportError:
+        print(message, flush=True)
+
+
 def _isolated_worker(cfg, spawn, variant, job, desc):
     """Run one independent worker process, retrying from its DB checkpoint on failure."""
     for attempt in range(1 + cfg.compute.retries):
@@ -375,11 +384,11 @@ def _isolated_worker(cfg, spawn, variant, job, desc):
             if spawn(variant, job):
                 return True
         except Exception as exc:
-            print(f"[afhe] {desc}: worker launch error: {exc!r}", flush=True)
+            _terminal_write(f"[afhe] {desc}: worker launch error: {exc!r}")
         # The worker process may have saved epoch checkpoints before it crashed.
         # The next attempt uses the same deterministic job key and resumes them.
         if attempt < cfg.compute.retries:
-            print(f"[afhe] {desc}: worker failed; retrying ({attempt + 2}/{1 + cfg.compute.retries})", flush=True)
+            _terminal_write(f"[afhe] {desc}: worker failed; retrying ({attempt + 2}/{1 + cfg.compute.retries})")
     return False
 
 
