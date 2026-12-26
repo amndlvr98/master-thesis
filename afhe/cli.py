@@ -68,9 +68,12 @@ def make_spawn(args, cfg, parallel=1):
         for name in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS", "NUMEXPR_NUM_THREADS", "VECLIB_MAXIMUM_THREADS"):
             env[name] = worker_threads
         env["MALLOC_ARENA_MAX"] = "2"
-        # Only the coordinator renders progress. Concurrent child-process tqdm bars
-        # overwrite one another and produce flicker/interleaved terminal output.
-        env["AFHE_NO_BAR"] = "1"
+        # Workers emit structured progress events; the coordinator is the sole TTY renderer.
+        progress_file = job.get("_progress_file")
+        if progress_file:
+            env["AFHE_PROGRESS_FILE"] = progress_file
+        else:
+            env["AFHE_NO_BAR"] = "1"
         env.setdefault("TOKENIZERS_PARALLELISM", "false")
         return subprocess.run(cmd, env=env).returncode == 0
     return spawn
