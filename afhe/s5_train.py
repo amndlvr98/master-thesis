@@ -4,7 +4,7 @@ plus, for AFHE, auxiliary branch losses (lambda_aux) and a gate-entropy term (la
 simulated cold start (items masked with probability p_cold, history IDs with p_hist) and LightGCN edge dropout.
 Tuning: the same random-search budget on validation for every model (objective = warm + cold validation NDCG@10); the best
 hyper-parameters are stored per model. Final runs: every variant x seed with its tuned hyper-parameters. Runs and weights live in the DB."""
-import io, json, time, types
+import io, json, os, tempfile, time, types
 from contextlib import nullcontext
 import numpy as np
 import torch
@@ -387,7 +387,7 @@ def _parallel_workers(cfg, spawn, jobs, parallel, log, progress=None):
     coordinator touches its Db connection.
     """
     from concurrent.futures import ThreadPoolExecutor, as_completed
-    from threading import Lock
+    from threading import Event, Lock, Thread
     progress_lock = Lock()
     if parallel < 1:
         raise ValueError("--parallel must be >= 1")
@@ -399,27 +399,70 @@ def _parallel_workers(cfg, spawn, jobs, parallel, log, progress=None):
         lanes[index % len(lanes)].append(item)
     log.info("balanced worker assignment: " + ", ".join(
         f"worker {i + 1}: {len(lane)} jobs" for i, lane in enumerate(lanes)))
-    # Render one persistent bar per worker in the coordinator, not in child
-    # processes. This avoids terminal redraw races while showing lane progress.
-    worker_bars = [bar(total=len(lane), desc=f"worker {i + 1}", unit="job",
+    # Only the coordinator writes to the terminal. Each child appends structured
+    # batch events to its lane's private file; this avoids cross-process TTY races.
+    worker_bars = [bar(total=1, desc=f"worker {i + 1} (starting)", unit="batch",
                        position=i + 1, leave=True)
                    for i, lane in enumerate(lanes)]
 
     def run_lane(worker_id, lane):
         failed = []
-        for v, job, desc in lane:
-            ok = _isolated_worker(cfg, spawn, v, job, desc)
-            if ok:
-                log.info(f"worker {worker_id}: {desc} finished")
-            else:
-                failed.append(desc)
-                log.warn(f"worker {worker_id}: {desc} failed after retries")
-            # All bars share one terminal; serialize updates from worker threads.
-            with progress_lock:
-                worker_bars[worker_id - 1].update(1)
-                if progress is not None:
-                    progress.update(1)
-        return failed
+        progress_path = tempfile.mktemp(prefix=f"afhe-worker-{worker_id}-", suffix=".jsonl")
+        stop_reader = Event()
+        offset = 0
+
+        def read_progress():
+            nonlocal offset
+            while not stop_reader.is_set():
+                try:
+                    with open(progress_path, "r", encoding="utf-8") as stream:
+                        stream.seek(offset)
+                        lines = stream.readlines()
+                        offset = stream.tell()
+                    for line in lines:
+                        try:
+                            event = json.loads(line)
+                        except (ValueError, TypeError):
+                            continue
+                        with progress_lock:
+                            pb = worker_bars[worker_id - 1]
+                            desc_now = event.get("desc", f"worker {worker_id}")
+                            total_now = event.get("total") or 1
+                            if pb.desc != desc_now:
+                                pb.reset(total=total_now)
+                                pb.set_description_str(desc_now)
+                            elif pb.total != total_now:
+                                pb.reset(total=total_now)
+                            current = min(int(event.get("n", 0)), total_now)
+                            if current > pb.n:
+                                pb.update(current - pb.n)
+                    worker_bars[worker_id - 1].refresh()
+                except FileNotFoundError:
+                    pass
+                stop_reader.wait(0.1)
+
+        reader = Thread(target=read_progress, name=f"afhe-progress-{worker_id}", daemon=True)
+        reader.start()
+        try:
+            for v, job, desc in lane:
+                worker_job = dict(job, _progress_file=progress_path)
+                ok = _isolated_worker(cfg, spawn, v, worker_job, desc)
+                if ok:
+                    log.info(f"worker {worker_id}: {desc} finished")
+                else:
+                    failed.append(desc)
+                    log.warn(f"worker {worker_id}: {desc} failed after retries")
+                with progress_lock:
+                    if progress is not None:
+                        progress.update(1)
+            return failed
+        finally:
+            stop_reader.set()
+            reader.join(timeout=1)
+            try:
+                os.unlink(progress_path)
+            except FileNotFoundError:
+                pass
 
     failures = []
     try:
