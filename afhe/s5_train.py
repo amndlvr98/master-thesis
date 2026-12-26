@@ -407,7 +407,8 @@ def _parallel_workers(cfg, spawn, jobs, parallel, log, progress=None):
 
     def run_lane(worker_id, lane):
         failed = []
-        progress_path = tempfile.mktemp(prefix=f"afhe-worker-{worker_id}-", suffix=".jsonl")
+        fd, progress_path = tempfile.mkstemp(prefix=f"afhe-worker-{worker_id}-", suffix=".jsonl")
+        os.close(fd)
         stop_reader = Event()
         offset = 0
 
@@ -428,15 +429,13 @@ def _parallel_workers(cfg, spawn, jobs, parallel, log, progress=None):
                             pb = worker_bars[worker_id - 1]
                             desc_now = event.get("desc", f"worker {worker_id}")
                             total_now = event.get("total") or 1
-                            if pb.desc != desc_now:
+                            current = min(int(event.get("n", 0)), total_now)
+                            if pb.desc != desc_now or pb.total != total_now or current < pb.n:
                                 pb.reset(total=total_now)
                                 pb.set_description_str(desc_now)
-                            elif pb.total != total_now:
-                                pb.reset(total=total_now)
-                            current = min(int(event.get("n", 0)), total_now)
                             if current > pb.n:
                                 pb.update(current - pb.n)
-                    worker_bars[worker_id - 1].refresh()
+                            pb.refresh()
                 except FileNotFoundError:
                     pass
                 stop_reader.wait(0.1)
