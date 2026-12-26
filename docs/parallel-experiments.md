@@ -51,12 +51,12 @@ memory and throughput. `--parallel N` overrides `compute.parallel`.
   (30% each with three workers), leaving 10% headroom. An explicit
   `compute.gpu_mem_fraction` setting or CLI override takes precedence.
 - Progress display: the coordinator is the only process that writes
-  terminal control sequences. Each worker sends structured epoch- and
-  batch-progress events over a private temporary file; the coordinator renders
-  two persistent bars per worker (epoch completion and current-epoch batches).
-  A separate overall stage bar tracks completed jobs.
-  This avoids subprocesses competing for terminal cursor position while still
-  showing activity inside long-running jobs.
+  to the terminal. Worker stdout/stderr is captured and relayed through the
+  coordinator's logger-safe terminal writer; child processes never write over
+  the bars. All logs are printed above one fixed block at the bottom containing
+  the overall stage bar and two persistent rows per worker (epoch completion
+  and current-epoch batches). Those rows keep their positions while their
+  descriptions update for the active variant, seed/trial, and stage.
 
 ## Choosing a useful number
 
