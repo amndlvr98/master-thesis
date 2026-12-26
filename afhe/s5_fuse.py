@@ -101,9 +101,10 @@ def train_fuser(cfg, data, srcs, dev, seed, log):
         return fuser
     opt, lam_h, bad = torch.optim.Adam(params, lr=f.lr), cfg.train.lambda_entropy, 0
     best = (float("inf"), {k: v.detach().clone() for k, v in fuser.state_dict().items()})
+    epoch_pb = bar(total=f.epochs, desc="gate epochs", unit="epoch", level="epoch", position=0)
     for ep in range(1, f.epochs + 1):
         fuser.train()
-        for net, chunk in bar(_batches(tr, f.batch_users, rng), desc=f"gate epoch {ep}/{f.epochs}", unit="batch", leave=False):
+        for net, chunk in bar(_batches(tr, f.batch_users, rng), desc=f"gate epoch {ep}/{f.epochs}", unit="batch", leave=False, level="batch", position=1):
             opt.zero_grad()
             _loss(fuser, net, chunk, data, dev, lam_h).backward()
             torch.nn.utils.clip_grad_norm_(params, cfg.train.clip)
@@ -117,8 +118,10 @@ def train_fuser(cfg, data, srcs, dev, seed, log):
             bad += 1
         if log:
             log.info(f"gate epoch {ep}/{f.epochs}: held-out cross-entropy {val:.4f}")
+        epoch_pb.update(1)
         if bad >= f.patience:
             break
+    epoch_pb.close()
     fuser.load_state_dict(best[1])
     return fuser.eval()
 
