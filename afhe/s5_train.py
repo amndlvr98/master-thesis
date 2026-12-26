@@ -363,27 +363,92 @@ def best_hp(db, cfg, name, family, data):
     return None
 
 
-def tune(cfg, cfg_of, db, log, data, names, spawn=None):
+def _isolated_worker(cfg, spawn, variant, job, desc):
+    """Run one independent worker process, retrying from its DB checkpoint on failure."""
+    for attempt in range(1 + cfg.compute.retries):
+        if spawn(variant, job):
+            return True
+        # The worker process may have saved epoch checkpoints before it crashed.
+        # The next attempt uses the same deterministic job key and resumes them.
+        if attempt < cfg.compute.retries:
+            print(f"[afhe] {desc}: worker failed; retrying ({attempt + 2}/{1 + cfg.compute.retries})", flush=True)
+    return False
+
+
+def _parallel_workers(cfg, spawn, jobs, parallel, log):
+    """Bounded process fan-out. Only the coordinator touches its Db connection."""
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+    if parallel < 1:
+        raise ValueError("--parallel must be >= 1")
+    if parallel > 1 and spawn is None:
+        raise ValueError("parallel jobs require isolated worker processes; enable compute.isolate")
+    failures = []
+    with ThreadPoolExecutor(max_workers=parallel, thread_name_prefix="afhe-worker") as pool:
+        futures = {
+            pool.submit(_isolated_worker, cfg, spawn, v, job, desc): (v, job, desc)
+            for v, job, desc in jobs
+        }
+        for future in as_completed(futures):
+            v, job, desc = futures[future]
+            try:
+                ok = future.result()
+            except Exception as exc:
+                ok = False
+                log.warn(f"{desc}: worker launcher raised {exc!r}")
+            if not ok:
+                failures.append(desc)
+            else:
+                log.info(f"{desc}: worker finished")
+    if failures:
+        raise RuntimeError("parallel jobs failed after retries: " + ", ".join(failures))
+
+def tune(cfg, cfg_of, db, log, data, names, spawn=None, parallel=1):
     dev, results, t0 = pick_device(cfg, log), {}, time.time()
     plan = [(v, vc, sample_hps(vc, cfg.tune.trials)) for v, vc in ((v, cfg_of(v)) for v in names) if vc.family not in NO_TUNE]
     total, done, ran = sum(len(t) for _, _, t in plan), 0, 0
     pb = bar(total=total, desc="tune", unit="trial") if spawn is None else None
+    if parallel < 1:
+        raise ValueError("--parallel must be >= 1")
+    if parallel > 1 and spawn is None:
+        raise ValueError("parallel tuning requires compute.isolate=true")
     for v, vc, trials in plan:
-        scores = []
+        scores, pending = [], []
         for i, hp in enumerate(trials):
             c = with_hp(vc, hp)
             key = run_key(c, hp, cfg.seed, "tune", data.id)
             row = completed_run(db, c, hp, cfg.seed, "tune", data.id)
-            if row is None:
-                submit(cfg, db, log, data, dev, v, c, "tune", cfg.seed, i, hp, key, spawn, f"{v} trial {i + 1}/{len(trials)}")
-                row, ran = completed_run(db, c, hp, cfg.seed, "tune", data.id), ran + 1
-            else:
+            if row is not None:
                 log.info(f"{v} trial {i + 1}/{len(trials)}: reusing completed tuning result")
-            done += 1
-            scores.append((row["val_warm"] + (row["val_cold"] if vc.family in COLD_AWARE else 0.0), hp))
-            if pb:
-                pb.update(1)
-            log.info(f"{v} trial {i + 1}/{len(trials)} {hp or 'defaults'} -> val NDCG@10 warm {row['val_warm']:.4f} cold {row['val_cold']:.4f} | {_eta(done, ran, total, t0)}")
+                scores.append((row["val_warm"] + (row["val_cold"] if vc.family in COLD_AWARE else 0.0), hp))
+                done += 1
+                if pb:
+                    pb.update(1)
+                continue
+            job = {"kind": "tune", "seed": cfg.seed, "trial": i, "hp": hp, "key": key}
+            desc = f"{v} trial {i + 1}/{len(trials)}"
+            if parallel > 1:
+                pending.append((v, job, desc, c, hp, i))
+            else:
+                submit(cfg, db, log, data, dev, v, c, "tune", cfg.seed, i, hp, key, spawn, desc)
+                row = completed_run(db, c, hp, cfg.seed, "tune", data.id)
+                if row is None:
+                    raise RuntimeError(f"{desc}: worker exited without saving a completed tuning result")
+                ran += 1
+                done += 1
+                scores.append((row["val_warm"] + (row["val_cold"] if vc.family in COLD_AWARE else 0.0), hp))
+                if pb:
+                    pb.update(1)
+        if pending:
+            _parallel_workers(cfg, spawn, [(v0, job, desc) for v0, job, desc, _, _, _ in pending], parallel, log)
+            for _, _, desc, c, hp, _ in pending:
+                row = completed_run(db, c, hp, cfg.seed, "tune", data.id)
+                if row is None:
+                    raise RuntimeError(f"{desc}: worker exited successfully but no completed result was saved")
+                ran += 1
+                done += 1
+                scores.append((row["val_warm"] + (row["val_cold"] if vc.family in COLD_AWARE else 0.0), hp))
+                if pb:
+                    pb.update(1)
         obj, hp = max(scores, key=lambda s: s[0])
         db.run("INSERT OR REPLACE INTO best_hp(variant, hp, objective, trials, data_id) VALUES (?,?,?,?,?)", (v, json.dumps(hp), obj, len(trials), data.id))
         db.commit()
@@ -395,31 +460,58 @@ def tune(cfg, cfg_of, db, log, data, names, spawn=None):
     return results
 
 
-def train(cfg, cfg_of, db, log, data, names, seeds, spawn=None):
+def train(cfg, cfg_of, db, log, data, names, seeds, spawn=None, parallel=1):
     dev, n_new, t0 = pick_device(cfg, log), 0, time.time()
     plan = [(v, cfg_of(v)) for v in names]
     total, done = sum(1 if vc.family in NO_TRAIN else len(seeds) for _, vc in plan), 0
     pb = bar(total=total, desc="train", unit="run") if spawn is None else None
+    if parallel < 1:
+        raise ValueError("--parallel must be >= 1")
+    if parallel > 1 and spawn is None:
+        raise ValueError("parallel training requires compute.isolate=true")
+    pending = []
     for v, vc in plan:
         hp = {} if vc.family in NO_TUNE else best_hp(db, cfg, v, vc.family, data)
         if hp is None:
             log.warn(f"{v}: no tuned hyper-parameters yet -> config defaults (run `python -m afhe tune` first)")
             hp = {}
         c = with_hp(vc, hp)
-        for s in ([0] if vc.family in NO_TRAIN else seeds):
-            key = run_key(c, hp, s, "final", data.id)
-            existing = completed_run(db, c, hp, s, "final", data.id)
-            if existing is None:
-                submit(cfg, db, log, data, dev, v, c, "final", s, 0, hp, key, spawn, f"{v} s{s}")
-                r = db.one("SELECT best_epoch, val_warm, val_cold, seconds FROM runs WHERE key=? AND status='done'", (key,))
-                n_new += 1
-                log.info(f"{v} s{s} done: best epoch {r['best_epoch']}, val NDCG@10 warm {r['val_warm']:.4f} cold {r['val_cold']:.4f} | {fmt_time(r['seconds'])} | {_eta(done + 1, n_new, total, t0)}")
+        for seed in ([0] if vc.family in NO_TRAIN else seeds):
+            key = run_key(c, hp, seed, "final", data.id)
+            existing = completed_run(db, c, hp, seed, "final", data.id)
+            if existing is not None:
+                log.info(f"{v} s{seed}: matching completed run found; skipping training")
+                done += 1
+                if pb:
+                    pb.update(1)
+                continue
+            desc = f"{v} s{seed}"
+            job = {"kind": "final", "seed": seed, "trial": 0, "hp": hp, "key": key}
+            if parallel > 1 and vc.family not in NO_TRAIN:
+                pending.append((v, job, desc, c, hp, seed))
             else:
-                log.info(f"{v} s{s}: matching completed run found; skipping training")
+                submit(cfg, db, log, data, dev, v, c, "final", seed, 0, hp, key, spawn, desc)
+                row = db.one("SELECT best_epoch, val_warm, val_cold, seconds FROM runs WHERE key=? AND status='done'", (key,))
+                if row is None:
+                    raise RuntimeError(f"{desc}: worker exited without saving a completed final run")
+                n_new += 1
+                done += 1
+                log.info(f"{desc} done: best epoch {row['best_epoch']}, val NDCG@10 warm {row['val_warm']:.4f} cold {row['val_cold']:.4f} | {fmt_time(row['seconds'])} | {_eta(done, max(n_new, 1), total, t0)}")
+                if pb:
+                    pb.update(1)
+    if pending:
+        _parallel_workers(cfg, spawn, [(v, job, desc) for v, job, desc, _, _, _ in pending], parallel, log)
+        for _, _, desc, c, hp, seed in pending:
+            row = completed_run(db, c, hp, seed, "final", data.id)
+            if row is None:
+                raise RuntimeError(f"{desc}: worker exited successfully but no completed final run was saved")
+            n_new += 1
             done += 1
+            log.info(f"{desc} completed and saved | best epoch result reused from database")
             if pb:
                 pb.update(1)
     if pb:
         pb.close()
     log.info(f"training finished: {n_new} new runs in {fmt_time(time.time() - t0)}")
     return n_new
+
