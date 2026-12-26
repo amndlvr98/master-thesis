@@ -423,7 +423,7 @@ def _parallel_workers(cfg, spawn, jobs, parallel, log, progress=None):
     } for i, lane in enumerate(lanes)]
 
     def run_lane(worker_id, lane):
-        failed = []
+        failed, completed = [], []
         fd, progress_path = tempfile.mkstemp(prefix=f"afhe-worker-{worker_id}-", suffix=".jsonl")
         os.close(fd)
         stop_reader = Event()
@@ -464,12 +464,14 @@ def _parallel_workers(cfg, spawn, jobs, parallel, log, progress=None):
             for v, job, desc in lane:
                 worker_job = dict(job, _progress_file=progress_path)
                 ok = _isolated_worker(cfg, spawn, v, worker_job, desc)
-                if not ok:
+                if ok:
+                    completed.append(desc)
+                else:
                     failed.append(desc)
                 with progress_lock:
                     if progress is not None:
                         progress.update(1)
-            return failed
+            return {"failed": failed, "completed": completed}
         finally:
             stop_reader.set()
             reader.join(timeout=1)
@@ -484,11 +486,13 @@ def _parallel_workers(cfg, spawn, jobs, parallel, log, progress=None):
             futures = [pool.submit(run_lane, i + 1, lane) for i, lane in enumerate(lanes)]
             for future in as_completed(futures):
                 try:
-                    lane_failed = future.result()
-                    failures.extend(lane_failed)
+                    lane_result = future.result()
+                    failures.extend(lane_result["failed"])
                     # Logger writes to the coordinator's SQLite connection.
                     # Never call it from a lane/reader thread.
-                    for desc in lane_failed:
+                    for desc in lane_result["completed"]:
+                        log.info(f"worker {desc} finished")
+                    for desc in lane_result["failed"]:
                         log.warn(f"worker {desc} failed after retries")
                 except Exception as exc:
                     failures.append(f"worker lane error: {exc!r}")
