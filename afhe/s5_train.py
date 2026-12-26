@@ -222,7 +222,7 @@ def fit(cfg, data, dev, seed, log=None, desc="", db=None, key=None, epochs=None,
         best, bad, info["history"], info["best_epoch"], start, spent = s["best"], s["bad"], s["hist"], s["best_epoch"], s["ep"] + 1, s["spent"]
         if log:
             log.info(f"continuing from the epoch-{s['ep']} checkpoint")
-    epoch_pb = bar(total=E, desc=f"{desc} epochs", unit="epoch", leave=True, level="epoch")
+    epoch_pb = bar(total=E, desc=f"{desc} epochs", unit="epoch", leave=True, position=0, level="epoch")
     if start > 1:
         epoch_pb.update(start - 1)
     for ep in range(start, E + 1):
@@ -236,7 +236,7 @@ def fit(cfg, data, dev, seed, log=None, desc="", db=None, key=None, epochs=None,
         stage_label = log.stage if log is not None else "train"
         pb = bar(total=-(-len(order) // t.batch_size),
                  desc=f"{time.strftime('%H:%M:%S')} [{stage_label}] {desc} epoch {ep}/{E}",
-                 unit="batch", leave=False, level="batch")
+                 unit="batch", leave=False, position=1, level="batch")
         for si, s in enumerate(range(0, len(order), t.batch_size)):
             idx = order[s:s + t.batch_size]
             users, hist, pos = inst.batch(idx, dev)
