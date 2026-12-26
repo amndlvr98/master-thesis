@@ -29,17 +29,23 @@ memory and throughput. `--parallel N` overrides `compute.parallel`.
   trials across the requested tuning models share one bounded worker queue.
   Best hyperparameters are selected and saved only after the requested trials
   for that model have results.
-- Training: completed matching variant/seed runs are reused. All remaining
-  variant/seed jobs share one bounded worker queue.
+- Training: completed matching variant/seed runs are reused. The remaining
+  variant/seed jobs are distributed round-robin into fixed worker lanes. The
+  lane sizes differ by at most one: 21 pending jobs with 3 workers means
+  exactly 7 jobs per worker. Each worker completes its assigned jobs
+  sequentially; no job is duplicated or dynamically moved to another lane.
+- Tuning uses the same balanced-lane assignment for its unfinished trials.
 - Worker processes use independent model instances and deterministic job keys.
   Failed workers are retried up to `compute.retries` times and resume from their
   existing epoch checkpoints.
 - The coordinator alone schedules work and reads results. Workers write only
   their own run/checkpoint keys to the shared local SQLite database. SQLite WAL,
   transactions, and the busy timeout serialize database writes safely.
-- When `compute.threads` is zero, worker processes receive a CPU thread limit
-  derived from available CPU cores divided by the worker count. An explicit
-  `compute.threads` value is respected.
+- Each worker gets CPU thread limits for OpenMP, MKL, OpenBLAS, NumExpr, and
+  PyTorch based on available CPU cores divided by the worker count. This avoids
+  native math libraries multiplying the thread count across workers.
+  `MALLOC_ARENA_MAX=2` and disabled tokenizer parallelism reduce avoidable
+  per-process memory overhead. An explicit `compute.threads` value is respected.
 - On CUDA, if `compute.gpu_mem_fraction` is unset, each parallel worker is
   automatically limited to `0.9 / parallel` of the GPU allocator budget
   (30% each with three workers), leaving 10% headroom. An explicit
@@ -56,11 +62,14 @@ VRAM or reduce throughput through contention. On CPU, too many workers can
 oversubscribe cores and memory bandwidth.
 
 For a CUDA run with three workers, the automatic per-worker allocator cap is
-30%. This prevents one worker from consuming the entire caching-allocator
-budget, but it cannot guarantee that every model fits: if a single model needs
-more than its share, reduce to `--parallel 2` or `--parallel 1`. The cap is
-PyTorch allocator accounting, not a reservation of physical VRAM. CPU-only
-runs use the CPU thread limit and are not subject to the CUDA cap.
+30%. This is PyTorch allocator accounting, not a reservation of physical VRAM.
+For CPU runs, native thread pools and allocator arenas are limited, but the
+operating system does not provide a portable per-worker RAM quota through this
+CLI. Three simultaneous model processes still need enough total RAM. If the
+editor or OS is still under memory pressure, reduce to `--parallel 2` or
+`--parallel 1`, and reduce `train.batch_size` (and, where appropriate,
+`train.n_neg`). A balanced split gives each worker the same number of jobs;
+it does not make each individual model use less RAM.
 
 Parallelism applies to `tune` and `train`; run evaluation, analysis, stats,
 and reporting after the worker command has completed. Do not start a second
