@@ -50,12 +50,13 @@ memory and throughput. `--parallel N` overrides `compute.parallel`.
   automatically limited to `0.9 / parallel` of the GPU allocator budget
   (30% each with three workers), leaving 10% headroom. An explicit
   `compute.gpu_mem_fraction` setting or CLI override takes precedence.
-- Progress display: the coordinator renders one overall stage bar and one
-  persistent bar per worker lane. Each worker bar advances as that worker
-  finishes its assigned jobs, so you can see which lanes are progressing and
-  how much work remains in each. Worker subprocesses keep their own terminal
-  bars disabled; this avoids competing redraws and flicker from multiple
-  processes writing to the same terminal.
+- Progress display: the coordinator is the only process that writes
+  terminal control sequences. Each worker sends structured batch-progress
+  events over a private temporary file; the coordinator renders one persistent,
+  vertically stacked bar per worker and updates it from the worker's live
+  training batches/epochs. A separate overall stage bar tracks completed jobs.
+  This avoids subprocesses competing for terminal cursor position while still
+  showing activity inside long-running jobs.
 
 ## Choosing a useful number
 
