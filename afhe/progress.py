@@ -30,7 +30,7 @@ class _Reporter(_Off):
     def _emit(self):
         event = {"total": self.total, "desc": self.desc, "unit": self.unit, "n": self.n}
         with open(self.path, "a", encoding="utf-8") as stream:
-            stream.write(json.dumps(event, separators=(",", ":")) + "\\n")
+            stream.write(json.dumps(event, separators=(",", ":")) + "\n")
             stream.flush()
 
     def update(self, n=1):
