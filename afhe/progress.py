@@ -1,4 +1,5 @@
-"""Progress bars with elapsed time and ETA for every long computation (tqdm; silent fallback). Set AFHE_NO_BAR=1 to disable."""
+"""Progress helpers. Worker processes report structured events to the coordinator when configured."""
+import json
 import os
 
 
@@ -19,15 +20,43 @@ class _Off:
         pass
 
 
+class _Reporter(_Off):
+    """Batch-level progress reporter; never writes terminal control sequences."""
+    def __init__(self, path, total, desc, unit):
+        super().__init__()
+        self.path, self.total, self.desc, self.unit, self.n = path, total, desc, unit, 0
+        self._emit()
+
+    def _emit(self):
+        event = {"total": self.total, "desc": self.desc, "unit": self.unit, "n": self.n}
+        with open(self.path, "a", encoding="utf-8") as stream:
+            stream.write(json.dumps(event, separators=(",", ":")) + "\\n")
+            stream.flush()
+
+    def update(self, n=1):
+        self.n += n
+        self._emit()
+
+    def set_postfix(self, *a, **k):
+        pass
+
+    def close(self):
+        self._emit()
+
+
 def bar(iterable=None, total=None, desc="", unit="it", leave=True, position=0):
+    # Isolated workers send progress data to the parent; only the parent owns the TTY.
+    report_path = os.environ.get("AFHE_PROGRESS_FILE")
+    if report_path:
+        return _Reporter(report_path, total, desc, unit)
     if os.environ.get("AFHE_NO_BAR"):
         return _Off(iterable)
     try:
         from tqdm import tqdm
     except ImportError:
         return _Off(iterable)
-    return tqdm(iterable, total=total, desc=desc, unit=unit, leave=leave, position=position, mininterval=0.5, dynamic_ncols=True,
-                bar_format="{desc}: {percentage:3.0f}%|{bar:20}| {n_fmt}/{total_fmt} [{elapsed}<{remaining}, {rate_fmt}]")
+    return tqdm(iterable, total=total, desc=desc, unit=unit, leave=leave, position=position, mininterval=0.5,
+                dynamic_ncols=True, bar_format="{desc}: {percentage:3.0f}%|{bar:20}| {n_fmt}/{total_fmt} [{elapsed}<{remaining}, {rate_fmt}]")
 
 
 def fmt_time(sec):
