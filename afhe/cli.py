@@ -79,7 +79,7 @@ def cmd_models(args, cfg, db):
         else:
             s5_train.train(cfg, cfg_of, db, log, data, names, cfg.train.seeds, spawn, parallel)
             info = {"runs": db.scalar("SELECT COUNT(*) FROM runs WHERE kind='final' AND status='done' AND data_id=?", (data.id,)), "variants": names}
-    except (AssertionError, FileNotFoundError, KeyError) as e:
+    except (AssertionError, FileNotFoundError, KeyError, ValueError, RuntimeError) as e:
         log.error(str(e))
         sys.exit(1)
     if full:
