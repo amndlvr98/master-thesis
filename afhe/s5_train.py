@@ -366,8 +366,11 @@ def best_hp(db, cfg, name, family, data):
 def _isolated_worker(cfg, spawn, variant, job, desc):
     """Run one independent worker process, retrying from its DB checkpoint on failure."""
     for attempt in range(1 + cfg.compute.retries):
-        if spawn(variant, job):
-            return True
+        try:
+            if spawn(variant, job):
+                return True
+        except Exception as exc:
+            print(f"[afhe] {desc}: worker launch error: {exc!r}", flush=True)
         # The worker process may have saved epoch checkpoints before it crashed.
         # The next attempt uses the same deterministic job key and resumes them.
         if attempt < cfg.compute.retries:
