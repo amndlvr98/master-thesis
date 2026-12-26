@@ -84,7 +84,7 @@ def _loss(fuser, net, chunk, data, dev, lam_h):
     return loss + lam_h * (g * torch.log(g + 1e-9)).sum(-1).mean() if lam_h > 0 and g is not None else loss
 
 
-def train_fuser(cfg, data, srcs, dev, seed, log, desc="")
+def train_fuser(cfg, data, srcs, dev, seed, log, desc=""):
     """Stage 2. srcs = [(frozen expert net, [(user, history, target)])]. A share `fuse.holdout` of every source is held out for early stopping."""
     f, rng = cfg.fuse, np.random.default_rng(seed)
     torch.manual_seed(seed)
