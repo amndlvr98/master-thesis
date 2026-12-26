@@ -377,6 +377,8 @@ def tune(cfg, cfg_of, db, log, data, names, spawn=None):
             if row is None:
                 submit(cfg, db, log, data, dev, v, c, "tune", cfg.seed, i, hp, key, spawn, f"{v} trial {i + 1}/{len(trials)}")
                 row, ran = completed_run(db, c, hp, cfg.seed, "tune", data.id), ran + 1
+            else:
+                log.info(f"{v} trial {i + 1}/{len(trials)}: reusing completed tuning result")
             done += 1
             scores.append((row["val_warm"] + (row["val_cold"] if vc.family in COLD_AWARE else 0.0), hp))
             if pb:
@@ -412,6 +414,8 @@ def train(cfg, cfg_of, db, log, data, names, seeds, spawn=None):
                 r = db.one("SELECT best_epoch, val_warm, val_cold, seconds FROM runs WHERE key=? AND status='done'", (key,))
                 n_new += 1
                 log.info(f"{v} s{s} done: best epoch {r['best_epoch']}, val NDCG@10 warm {r['val_warm']:.4f} cold {r['val_cold']:.4f} | {fmt_time(r['seconds'])} | {_eta(done + 1, n_new, total, t0)}")
+            else:
+                log.info(f"{v} s{s}: matching completed run found; skipping training")
             done += 1
             if pb:
                 pb.update(1)
