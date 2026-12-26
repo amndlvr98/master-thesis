@@ -50,9 +50,10 @@ memory and throughput. `--parallel N` overrides `compute.parallel`.
   automatically limited to `0.9 / parallel` of the GPU allocator budget
   (30% each with three workers), leaving 10% headroom. An explicit
   `compute.gpu_mem_fraction` setting or CLI override takes precedence.
-- Jobs are dynamically dispatched: at most three jobs run at once with
-  `--parallel 3`; when one finishes, that worker takes the next unfinished
-  job. This balances job counts without assigning already-completed variants.
+- The parent process owns the only visible progress bar. Worker subprocesses
+  disable their local `tqdm` bars, and the parent advances the overall bar as
+  each job finishes. This avoids competing terminal redraws and flicker while
+  retaining live progress during parallel execution.
 
 ## Choosing a useful number
 
