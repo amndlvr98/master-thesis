@@ -21,7 +21,7 @@ class _Off:
 
 
 class _Reporter(_Off):
-    """Batch-level progress reporter; never writes terminal control sequences."""
+    """Structured progress reporter; never writes terminal control sequences."""
     def __init__(self, path, iterable, total, desc, unit, level):
         super().__init__(iterable)
         self.path, self.total, self.desc, self.unit, self.level, self.n = path, total, desc, unit, level, 0
@@ -29,8 +29,8 @@ class _Reporter(_Off):
 
     def __iter__(self):
         for item in self.it if self.it is not None else ():
-            self.update(1)
             yield item
+            self.update(1)
 
     def _emit(self):
         event = {"total": self.total, "desc": self.desc, "unit": self.unit, "level": self.level, "n": self.n}
