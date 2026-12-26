@@ -222,6 +222,9 @@ def fit(cfg, data, dev, seed, log=None, desc="", db=None, key=None, epochs=None,
         best, bad, info["history"], info["best_epoch"], start, spent = s["best"], s["bad"], s["hist"], s["best_epoch"], s["ep"] + 1, s["spent"]
         if log:
             log.info(f"continuing from the epoch-{s['ep']} checkpoint")
+    epoch_pb = bar(total=E, desc=f"{desc} epochs", unit="epoch", leave=True, level="epoch")
+    if start > 1:
+        epoch_pb.update(start - 1)
     for ep in range(start, E + 1):
         if bad >= t.patience:
             break
@@ -233,7 +236,7 @@ def fit(cfg, data, dev, seed, log=None, desc="", db=None, key=None, epochs=None,
         stage_label = log.stage if log is not None else "train"
         pb = bar(total=-(-len(order) // t.batch_size),
                  desc=f"{time.strftime('%H:%M:%S')} [{stage_label}] {desc} epoch {ep}/{E}",
-                 unit="batch", leave=False)
+                 unit="batch", leave=False, level="batch")
         for si, s in enumerate(range(0, len(order), t.batch_size)):
             idx = order[s:s + t.batch_size]
             users, hist, pos = inst.batch(idx, dev)
@@ -282,6 +285,8 @@ def fit(cfg, data, dev, seed, log=None, desc="", db=None, key=None, epochs=None,
                      f"elapsed {fmt_time(el)}, ETA {fmt_time(eta)}")
         if db is not None and key:
             _save_ckpt(db, key, ep, model, opt, best, bad, info, spent + time.time() - t0)
+        epoch_pb.update(1)
+    epoch_pb.close()
     model.load_state_dict(best["state"], strict=False)
     return model, {**info, "val_warm": best["warm"], "val_cold": best["cold"], "seconds": spent + time.time() - t0}
 
@@ -401,9 +406,12 @@ def _parallel_workers(cfg, spawn, jobs, parallel, log, progress=None):
         f"worker {i + 1}: {len(lane)} jobs" for i, lane in enumerate(lanes)))
     # Only the coordinator writes to the terminal. Each child appends structured
     # batch events to its lane's private file; this avoids cross-process TTY races.
-    worker_bars = [bar(total=1, desc=f"worker {i + 1} (starting)", unit="batch",
-                       position=i + 1, leave=True)
-                   for i, lane in enumerate(lanes)]
+    worker_bars = [{
+        "epoch": bar(total=1, desc=f"worker {i + 1} epochs (starting)", unit="epoch",
+                     position=2 * i + 1, leave=True, level="epoch"),
+        "batch": bar(total=1, desc=f"worker {i + 1} batches (starting)", unit="batch",
+                     position=2 * i + 2, leave=True, level="batch"),
+    } for i, lane in enumerate(lanes)]
 
     def run_lane(worker_id, lane):
         failed = []
@@ -426,7 +434,8 @@ def _parallel_workers(cfg, spawn, jobs, parallel, log, progress=None):
                         except (ValueError, TypeError):
                             continue
                         with progress_lock:
-                            pb = worker_bars[worker_id - 1]
+                            level = event.get("level", "batch")
+                            pb = worker_bars[worker_id - 1][level if level in ("epoch", "batch") else "batch"]
                             desc_now = event.get("desc", f"worker {worker_id}")
                             total_now = event.get("total") or 1
                             current = min(int(event.get("n", 0)), total_now)
@@ -473,8 +482,9 @@ def _parallel_workers(cfg, spawn, jobs, parallel, log, progress=None):
                 except Exception as exc:
                     failures.append(f"worker lane error: {exc!r}")
     finally:
-        for worker_bar in worker_bars:
-            worker_bar.close()
+        for worker_pair in worker_bars:
+            for worker_bar in worker_pair.values():
+                worker_bar.close()
     if failures:
         raise RuntimeError("parallel jobs failed after retries: " + ", ".join(failures))
 
