@@ -48,7 +48,7 @@ def cmd_config(cfg):
 def make_spawn(args, cfg, parallel=1):
     """Callable that runs one job in a fresh Python process with the same config / profile / overrides."""
     def spawn(variant, job):
-        cmd = [sys.executable, "-m", "afhe", "fit", "--config", args.config, "--variant", variant, "--job", json.dumps(job)]
+        cmd = [sys.executable, "-u", "-m", "afhe", "fit", "--config", args.config, "--variant", variant, "--job", json.dumps(job)]
         overrides = list(args.set)
         # Avoid CPU oversubscription when several model processes share the host.
         # An explicit compute.threads setting always takes precedence.
@@ -75,7 +75,29 @@ def make_spawn(args, cfg, parallel=1):
         else:
             env["AFHE_NO_BAR"] = "1"
         env.setdefault("TOKENIZERS_PARALLELISM", "false")
-        return subprocess.run(cmd, env=env).returncode == 0
+        env["PYTHONUNBUFFERED"] = "1"
+        # Child output is relayed by the coordinator, never written directly
+        # to the shared terminal where it would corrupt the fixed bar block.
+        proc = subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, text=True,
+                                encoding="utf-8", errors="replace", bufsize=1)
+        try:
+            for line in proc.stdout:
+                line = line.rstrip("\\r\\n")
+                if not line:
+                    continue
+                try:
+                    from tqdm import tqdm
+                    tqdm.write(line, file=sys.stdout)
+                except ImportError:
+                    print(line, flush=True)
+            return proc.wait() == 0
+        finally:
+            if proc.stdout is not None:
+                proc.stdout.close()
+            if proc.poll() is None:
+                proc.terminate()
+                proc.wait()
     return spawn
 
 
