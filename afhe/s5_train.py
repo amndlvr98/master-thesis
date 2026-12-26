@@ -411,15 +411,19 @@ def tune(cfg, cfg_of, db, log, data, names, spawn=None, parallel=1):
         raise ValueError("--parallel must be >= 1")
     if parallel > 1 and spawn is None:
         raise ValueError("parallel tuning requires compute.isolate=true")
+
+    # Build one global queue across all requested models. This keeps every worker
+    # busy even when one model has fewer trials than the configured worker count.
+    scores_by_variant = {v: [] for v, _, _ in plan}
+    pending = []
     for v, vc, trials in plan:
-        scores, pending = [], []
         for i, hp in enumerate(trials):
             c = with_hp(vc, hp)
             key = run_key(c, hp, cfg.seed, "tune", data.id)
             row = completed_run(db, c, hp, cfg.seed, "tune", data.id)
             if row is not None:
                 log.info(f"{v} trial {i + 1}/{len(trials)}: reusing completed tuning result")
-                scores.append((row["val_warm"] + (row["val_cold"] if vc.family in COLD_AWARE else 0.0), hp))
+                scores_by_variant[v].append((row["val_warm"] + (row["val_cold"] if vc.family in COLD_AWARE else 0.0), hp))
                 done += 1
                 if pb:
                     pb.update(1)
@@ -427,7 +431,7 @@ def tune(cfg, cfg_of, db, log, data, names, spawn=None, parallel=1):
             job = {"kind": "tune", "seed": cfg.seed, "trial": i, "hp": hp, "key": key}
             desc = f"{v} trial {i + 1}/{len(trials)}"
             if parallel > 1:
-                pending.append((v, job, desc, c, hp, i))
+                pending.append((v, vc, c, hp, job, desc))
             else:
                 submit(cfg, db, log, data, dev, v, c, "tune", cfg.seed, i, hp, key, spawn, desc)
                 row = completed_run(db, c, hp, cfg.seed, "tune", data.id)
@@ -435,21 +439,27 @@ def tune(cfg, cfg_of, db, log, data, names, spawn=None, parallel=1):
                     raise RuntimeError(f"{desc}: worker exited without saving a completed tuning result")
                 ran += 1
                 done += 1
-                scores.append((row["val_warm"] + (row["val_cold"] if vc.family in COLD_AWARE else 0.0), hp))
+                scores_by_variant[v].append((row["val_warm"] + (row["val_cold"] if vc.family in COLD_AWARE else 0.0), hp))
                 if pb:
                     pb.update(1)
-        if pending:
-            _parallel_workers(cfg, spawn, [(v0, job, desc) for v0, job, desc, _, _, _ in pending], parallel, log)
-            for _, _, desc, c, hp, _ in pending:
-                row = completed_run(db, c, hp, cfg.seed, "tune", data.id)
-                if row is None:
-                    raise RuntimeError(f"{desc}: worker exited successfully but no completed result was saved")
-                ran += 1
-                done += 1
-                scores.append((row["val_warm"] + (row["val_cold"] if vc.family in COLD_AWARE else 0.0), hp))
-                if pb:
-                    pb.update(1)
-        obj, hp = max(scores, key=lambda s: s[0])
+
+    if pending:
+        _parallel_workers(cfg, spawn, [(v, job, desc) for v, _, _, _, job, desc in pending], parallel, log)
+        for v, vc, c, hp, _, desc in pending:
+            row = completed_run(db, c, hp, cfg.seed, "tune", data.id)
+            if row is None:
+                raise RuntimeError(f"{desc}: worker exited successfully but no completed result was saved")
+            ran += 1
+            done += 1
+            scores_by_variant[v].append((row["val_warm"] + (row["val_cold"] if vc.family in COLD_AWARE else 0.0), hp))
+            if pb:
+                pb.update(1)
+
+    for v, vc, trials in plan:
+        scores = scores_by_variant[v]
+        if len(scores) != len(trials):
+            raise RuntimeError(f"{v}: expected {len(trials)} tuning results, found {len(scores)}")
+        obj, hp = max(scores, key=lambda item: item[0])
         db.run("INSERT OR REPLACE INTO best_hp(variant, hp, objective, trials, data_id) VALUES (?,?,?,?,?)", (v, json.dumps(hp), obj, len(trials), data.id))
         db.commit()
         results[v] = {"hp": hp, "objective": round(obj, 4)}
