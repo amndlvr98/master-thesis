@@ -63,11 +63,11 @@ def make_spawn(args, cfg, parallel=1):
         cmd += (["--profile", args.profile] if args.profile else []) + (["--set", *overrides] if overrides else [])
         # Set native-library limits before Python imports NumPy/PyTorch. This
         # prevents every worker from creating its own large BLAS/OpenMP pool.
-        worker_threads = str(max(1, (os.cpu_count() or 1) // max(1, parallel)))
+        worker_threads = str(cfg.compute.threads or max(1, (os.cpu_count() or 1) // max(1, parallel)))
         env = os.environ.copy()
         for name in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS", "NUMEXPR_NUM_THREADS", "VECLIB_MAXIMUM_THREADS"):
             env[name] = worker_threads
-        env.setdefault("MALLOC_ARENA_MAX", "2")
+        env["MALLOC_ARENA_MAX"] = "2"
         env.setdefault("TOKENIZERS_PARALLELISM", "false")
         return subprocess.run(cmd, env=env).returncode == 0
     return spawn
