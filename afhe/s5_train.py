@@ -378,7 +378,7 @@ def _isolated_worker(cfg, spawn, variant, job, desc):
     return False
 
 
-def _parallel_workers(cfg, spawn, jobs, parallel, log):
+def _parallel_workers(cfg, spawn, jobs, parallel, log, progress=None):
     """Distribute pending jobs evenly across fixed worker lanes.
 
     Each lane runs its jobs sequentially, so no more than 'parallel' training
@@ -387,6 +387,8 @@ def _parallel_workers(cfg, spawn, jobs, parallel, log):
     coordinator touches its Db connection.
     """
     from concurrent.futures import ThreadPoolExecutor, as_completed
+    from threading import Lock
+    progress_lock = Lock()
     if parallel < 1:
         raise ValueError("--parallel must be >= 1")
     if parallel > 1 and spawn is None:
@@ -401,11 +403,17 @@ def _parallel_workers(cfg, spawn, jobs, parallel, log):
     def run_lane(worker_id, lane):
         failed = []
         for v, job, desc in lane:
-            if _isolated_worker(cfg, spawn, v, job, desc):
+            ok = _isolated_worker(cfg, spawn, v, job, desc)
+            if ok:
                 log.info(f"worker {worker_id}: {desc} finished")
             else:
                 failed.append(desc)
                 log.warn(f"worker {worker_id}: {desc} failed after retries")
+            if progress is not None:
+                # tqdm is shared by the coordinator threads; serialize updates so
+                # the single parent bar advances smoothly as jobs finish.
+                with progress_lock:
+                    progress.update(1)
         return failed
 
     failures = []
@@ -423,7 +431,7 @@ def tune(cfg, cfg_of, db, log, data, names, spawn=None, parallel=1):
     dev, results, t0 = pick_device(cfg, log), {}, time.time()
     plan = [(v, vc, sample_hps(vc, cfg.tune.trials)) for v, vc in ((v, cfg_of(v)) for v in names) if vc.family not in NO_TUNE]
     total, done, ran = sum(len(t) for _, _, t in plan), 0, 0
-    pb = bar(total=total, desc="tune", unit="trial") if spawn is None else None
+    pb = bar(total=total, desc="tune", unit="trial")
     if parallel < 1:
         raise ValueError("--parallel must be >= 1")
     if parallel > 1 and spawn is None:
@@ -461,7 +469,7 @@ def tune(cfg, cfg_of, db, log, data, names, spawn=None, parallel=1):
                     pb.update(1)
 
     if pending:
-        _parallel_workers(cfg, spawn, [(v, job, desc) for v, _, _, _, job, desc in pending], parallel, log)
+        _parallel_workers(cfg, spawn, [(v, job, desc) for v, _, _, _, job, desc in pending], parallel, log, pb)
         for v, vc, c, hp, _, desc in pending:
             row = completed_run(db, c, hp, cfg.seed, "tune", data.id)
             if row is None:
@@ -469,8 +477,6 @@ def tune(cfg, cfg_of, db, log, data, names, spawn=None, parallel=1):
             ran += 1
             done += 1
             scores_by_variant[v].append((row["val_warm"] + (row["val_cold"] if vc.family in COLD_AWARE else 0.0), hp))
-            if pb:
-                pb.update(1)
 
     for v, vc, trials in plan:
         scores = scores_by_variant[v]
@@ -491,7 +497,7 @@ def train(cfg, cfg_of, db, log, data, names, seeds, spawn=None, parallel=1):
     dev, n_new, t0 = pick_device(cfg, log), 0, time.time()
     plan = [(v, cfg_of(v)) for v in names]
     total, done = sum(1 if vc.family in NO_TRAIN else len(seeds) for _, vc in plan), 0
-    pb = bar(total=total, desc="train", unit="run") if spawn is None else None
+    pb = bar(total=total, desc="train", unit="run")
     if parallel < 1:
         raise ValueError("--parallel must be >= 1")
     if parallel > 1 and spawn is None:
@@ -527,7 +533,7 @@ def train(cfg, cfg_of, db, log, data, names, seeds, spawn=None, parallel=1):
                 if pb:
                     pb.update(1)
     if pending:
-        _parallel_workers(cfg, spawn, [(v, job, desc) for v, job, desc, _, _, _ in pending], parallel, log)
+        _parallel_workers(cfg, spawn, [(v, job, desc) for v, job, desc, _, _, _ in pending], parallel, log, pb)
         for _, _, desc, c, hp, seed in pending:
             row = completed_run(db, c, hp, seed, "final", data.id)
             if row is None:
@@ -535,8 +541,6 @@ def train(cfg, cfg_of, db, log, data, names, seeds, spawn=None, parallel=1):
             n_new += 1
             done += 1
             log.info(f"{desc} completed and saved | best epoch result reused from database")
-            if pb:
-                pb.update(1)
     if pb:
         pb.close()
     log.info(f"training finished: {n_new} new runs in {fmt_time(time.time() - t0)}")
