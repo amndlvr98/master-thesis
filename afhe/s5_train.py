@@ -78,7 +78,7 @@ def completed_run(db, cfg, hp, seed, kind, data_id):
             "SELECT 1 FROM models WHERE run_id=?", (row["id"],))
 
     rows = db.all(
-        "SELECT id, n_params FROM runs WHERE key=? AND status='done' ORDER BY id DESC",
+        "SELECT id, n_params, val_warm, val_cold FROM runs WHERE key=? AND status='done' ORDER BY id DESC",
         (key,))
     for row in rows:
         if usable(row):
@@ -87,7 +87,7 @@ def completed_run(db, cfg, hp, seed, kind, data_id):
     # Compatibility path: find old rows whose only identity difference was the
     # orchestration list. Keep the original result and normalize its key in place.
     candidates = db.all(
-        "SELECT r.id, r.n_params, r.seed, r.kind, r.hp, c.json AS config_json "
+        "SELECT r.id, r.n_params, r.val_warm, r.val_cold, r.seed, r.kind, r.hp, c.json AS config_json "
         "FROM runs r JOIN config c ON c.id=r.config_id "
         "WHERE r.variant=? AND r.kind=? AND r.seed=? AND r.data_id=? "
         "AND r.status='done' ORDER BY r.id DESC",
@@ -102,7 +102,7 @@ def completed_run(db, cfg, hp, seed, kind, data_id):
         if matches and usable(row):
             db.run("UPDATE runs SET key=? WHERE id=?", (key, row["id"]))
             db.commit()
-            return db.one("SELECT id, n_params FROM runs WHERE id=?", (row["id"],))
+            return db.one("SELECT id, n_params, val_warm, val_cold FROM runs WHERE id=?", (row["id"],))
     return None
 
 
