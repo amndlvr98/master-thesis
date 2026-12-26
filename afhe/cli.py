@@ -45,11 +45,16 @@ def cmd_config(cfg):
         print(f"  {k} = {v}")
 
 
-def make_spawn(args):
+def make_spawn(args, cfg, parallel=1):
     """Callable that runs one job in a fresh Python process with the same config / profile / overrides."""
     def spawn(variant, job):
         cmd = [sys.executable, "-m", "afhe", "fit", "--config", args.config, "--variant", variant, "--job", json.dumps(job)]
-        cmd += (["--profile", args.profile] if args.profile else []) + (["--set", *args.set] if args.set else [])
+        overrides = list(args.set)
+        # Avoid CPU oversubscription when several model processes share the host.
+        # An explicit compute.threads setting always takes precedence.
+        if not cfg.compute.threads and not any(x.startswith("compute.threads=") for x in overrides):
+            overrides.append(f"compute.threads={max(1, (os.cpu_count() or 1) // max(1, parallel))}")
+        cmd += (["--profile", args.profile] if args.profile else []) + (["--set", *overrides] if overrides else [])
         return subprocess.run(cmd).returncode == 0
     return spawn
 
@@ -59,14 +64,20 @@ def cmd_models(args, cfg, db):
     from . import s5_train
     from .data import load_data
     log, cfg_of = Logger(db, args.cmd), lambda v: C.load(args.config, args.profile, v, args.set)
-    t0, full, spawn = time.time(), args.variant is None, make_spawn(args) if cfg.compute.isolate else None
+    parallel = args.parallel if args.parallel is not None else getattr(cfg.compute, "parallel", 1)
+    if parallel < 1:
+        raise ValueError("--parallel must be >= 1")
+    t0, full = time.time(), args.variant is None
+    # Parallel jobs must be isolated processes. Also preserve the existing isolate
+    # behavior when the requested worker count is one.
+    spawn = make_spawn(args, cfg, parallel) if cfg.compute.isolate or parallel > 1 else None
     names = [args.variant] if args.variant else (cfg.tune.models if args.cmd == "tune" else cfg.train.variants)
     try:
         data = load_data(db, cfg)
         if args.cmd == "tune":
-            info = {"models": s5_train.tune(cfg, cfg_of, db, log, data, names, spawn)}
+            info = {"models": s5_train.tune(cfg, cfg_of, db, log, data, names, spawn, parallel)}
         else:
-            s5_train.train(cfg, cfg_of, db, log, data, names, cfg.train.seeds, spawn)
+            s5_train.train(cfg, cfg_of, db, log, data, names, cfg.train.seeds, spawn, parallel)
             info = {"runs": db.scalar("SELECT COUNT(*) FROM runs WHERE kind='final' AND status='done' AND data_id=?", (data.id,)), "variants": names}
     except (AssertionError, FileNotFoundError, KeyError) as e:
         log.error(str(e))
@@ -124,6 +135,7 @@ def main(argv=None):
     common.add_argument("--config", default=C.CONFIG_PATH)
     common.add_argument("--profile", help="profile(s) from Part B of the config, e.g. cpu or colab+main")
     common.add_argument("--variant", help="variant from Part C of the config")
+    common.add_argument("--parallel", type=int, default=None, help="maximum concurrent tuning/training jobs (overrides compute.parallel; default: config)")
     common.add_argument("--set", nargs="*", default=[], metavar="K=V")
     common.add_argument("--force", action="store_true", help="redo the stage even if it is up to date")
     common.add_argument("--backup-dir", help="directory for verified periodic SQLite snapshots (recommended on Google Drive)")
