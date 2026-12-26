@@ -40,6 +40,13 @@ memory and throughput. `--parallel N` overrides `compute.parallel`.
 - When `compute.threads` is zero, worker processes receive a CPU thread limit
   derived from available CPU cores divided by the worker count. An explicit
   `compute.threads` value is respected.
+- On CUDA, if `compute.gpu_mem_fraction` is unset, each parallel worker is
+  automatically limited to `0.9 / parallel` of the GPU allocator budget
+  (30% each with three workers), leaving 10% headroom. An explicit
+  `compute.gpu_mem_fraction` setting or CLI override takes precedence.
+- Jobs are dynamically dispatched: at most three jobs run at once with
+  `--parallel 3`; when one finishes, that worker takes the next unfinished
+  job. This balances job counts without assigning already-completed variants.
 
 ## Choosing a useful number
 
@@ -48,10 +55,12 @@ worker has its own model and CUDA context, so too many GPU workers can exhaust
 VRAM or reduce throughput through contention. On CPU, too many workers can
 oversubscribe cores and memory bandwidth.
 
-Start with `--parallel 2`, measure completed jobs per hour and peak memory,
-then try 3 or 4 only if throughput improves and memory remains safe. For a
-single GPU, the best setting may be 1 or 2. CPU-only runs may benefit from a
-larger value, depending on core count and model size.
+For a CUDA run with three workers, the automatic per-worker allocator cap is
+30%. This prevents one worker from consuming the entire caching-allocator
+budget, but it cannot guarantee that every model fits: if a single model needs
+more than its share, reduce to `--parallel 2` or `--parallel 1`. The cap is
+PyTorch allocator accounting, not a reservation of physical VRAM. CPU-only
+runs use the CPU thread limit and are not subject to the CUDA cap.
 
 Parallelism applies to `tune` and `train`; run evaluation, analysis, stats,
 and reporting after the worker command has completed. Do not start a second
