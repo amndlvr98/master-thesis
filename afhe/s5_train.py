@@ -399,6 +399,11 @@ def _parallel_workers(cfg, spawn, jobs, parallel, log, progress=None):
         lanes[index % len(lanes)].append(item)
     log.info("balanced worker assignment: " + ", ".join(
         f"worker {i + 1}: {len(lane)} jobs" for i, lane in enumerate(lanes)))
+    # Render one persistent bar per worker in the coordinator, not in child
+    # processes. This avoids terminal redraw races while showing lane progress.
+    worker_bars = [bar(total=len(lane), desc=f"worker {i + 1}", unit="job",
+                       position=i + 1, leave=True)
+                   for i, lane in enumerate(lanes)]
 
     def run_lane(worker_id, lane):
         failed = []
@@ -409,21 +414,25 @@ def _parallel_workers(cfg, spawn, jobs, parallel, log, progress=None):
             else:
                 failed.append(desc)
                 log.warn(f"worker {worker_id}: {desc} failed after retries")
-            if progress is not None:
-                # tqdm is shared by the coordinator threads; serialize updates so
-                # the single parent bar advances smoothly as jobs finish.
-                with progress_lock:
+            # All bars share one terminal; serialize updates from worker threads.
+            with progress_lock:
+                worker_bars[worker_id - 1].update(1)
+                if progress is not None:
                     progress.update(1)
         return failed
 
     failures = []
-    with ThreadPoolExecutor(max_workers=len(lanes), thread_name_prefix="afhe-worker") as pool:
-        futures = [pool.submit(run_lane, i + 1, lane) for i, lane in enumerate(lanes)]
-        for future in as_completed(futures):
-            try:
-                failures.extend(future.result())
-            except Exception as exc:
-                failures.append(f"worker lane error: {exc!r}")
+    try:
+        with ThreadPoolExecutor(max_workers=len(lanes), thread_name_prefix="afhe-worker") as pool:
+            futures = [pool.submit(run_lane, i + 1, lane) for i, lane in enumerate(lanes)]
+            for future in as_completed(futures):
+                try:
+                    failures.extend(future.result())
+                except Exception as exc:
+                    failures.append(f"worker lane error: {exc!r}")
+    finally:
+        for worker_bar in worker_bars:
+            worker_bar.close()
     if failures:
         raise RuntimeError("parallel jobs failed after retries: " + ", ".join(failures))
 
