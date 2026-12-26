@@ -84,7 +84,7 @@ def _loss(fuser, net, chunk, data, dev, lam_h):
     return loss + lam_h * (g * torch.log(g + 1e-9)).sum(-1).mean() if lam_h > 0 and g is not None else loss
 
 
-def train_fuser(cfg, data, srcs, dev, seed, log):
+def train_fuser(cfg, data, srcs, dev, seed, log, desc="")
     """Stage 2. srcs = [(frozen expert net, [(user, history, target)])]. A share `fuse.holdout` of every source is held out for early stopping."""
     f, rng = cfg.fuse, np.random.default_rng(seed)
     torch.manual_seed(seed)
@@ -101,10 +101,10 @@ def train_fuser(cfg, data, srcs, dev, seed, log):
         return fuser
     opt, lam_h, bad = torch.optim.Adam(params, lr=f.lr), cfg.train.lambda_entropy, 0
     best = (float("inf"), {k: v.detach().clone() for k, v in fuser.state_dict().items()})
-    epoch_pb = bar(total=f.epochs, desc="gate epochs", unit="epoch", level="epoch", position=0)
+    epoch_pb = bar(total=f.epochs, desc=f"{desc} gate epochs", unit="epoch", level="epoch", position=0)
     for ep in range(1, f.epochs + 1):
         fuser.train()
-        for net, chunk in bar(_batches(tr, f.batch_users, rng), desc=f"gate epoch {ep}/{f.epochs}", unit="batch", leave=False, level="batch", position=1):
+        for net, chunk in bar(_batches(tr, f.batch_users, rng), desc=f"{desc} gate epoch {ep}/{f.epochs}", unit="batch", leave=False, level="batch", position=1):
             opt.zero_grad()
             _loss(fuser, net, chunk, data, dev, lam_h).backward()
             torch.nn.utils.clip_grad_norm_(params, cfg.train.clip)
@@ -145,7 +145,7 @@ def fit_staged(cfg, data, dev, seed, log=None, desc="", db=None, key=None):
         srcs.append((base, train_examples(p, data.L, lambda i: True, f.max_examples, rng)))
     if log:
         log.info(f"gate training on {sum(len(e) for _, e in srcs):,} {'out-of-fold' if f.crossfit else 'in-sample'} targets")
-    fuser = train_fuser(cfg, data, srcs, dev, seed, log)
+    fuser = train_fuser(cfg, data, srcs, dev, seed, log, desc)
     model = Fused(base, fuser).eval()
     v = _val(model, data, cfg, dev)
     n_gate = sum(q.numel() for q in fuser.parameters() if q.requires_grad)
