@@ -51,7 +51,59 @@ def sample_hps(cfg, n):
 
 
 def run_key(cfg, hp, seed, kind, data_id):
-    return fingerprint(cfg, "data", "protocol", "embed", "model", "train", extra=[cfg.family, cfg.variant, hp, seed, kind, data_id])
+    """Stable identity for one actual experiment, independent of the requested job list.
+
+    train.variants and train.seeds are scheduling lists, not properties of a model
+    run. Including them in the fingerprint made adding one variant invalidate every
+    existing run. The individual seed is already included explicitly below.
+    """
+    identity = C.clone(cfg)
+    identity.train.variants = []
+    identity.train.seeds = []
+    return fingerprint(identity, "data", "protocol", "embed", "model", "train",
+                       extra=[cfg.family, cfg.variant, hp, seed, kind, data_id])
+
+
+def completed_run(db, cfg, hp, seed, kind, data_id):
+    """Find a complete matching run, including records written with the old fingerprint.
+
+    Old versions included train.variants / train.seeds in the key. Recompute the
+    canonical key from each candidate's saved config so those completed runs remain
+    reusable after upgrading this code. Final parameterized runs must have weights.
+    """
+    key = run_key(cfg, hp, seed, kind, data_id)
+
+    def usable(row):
+        return kind != "final" or not row["n_params"] or db.scalar(
+            "SELECT 1 FROM models WHERE run_id=?", (row["id"],))
+
+    rows = db.all(
+        "SELECT id, n_params FROM runs WHERE key=? AND status='done' ORDER BY id DESC",
+        (key,))
+    for row in rows:
+        if usable(row):
+            return row
+
+    # Compatibility path: find old rows whose only identity difference was the
+    # orchestration list. Keep the original result and normalize its key in place.
+    candidates = db.all(
+        "SELECT r.id, r.n_params, r.seed, r.kind, r.hp, c.json AS config_json "
+        "FROM runs r JOIN config c ON c.id=r.config_id "
+        "WHERE r.variant=? AND r.kind=? AND r.seed=? AND r.data_id=? "
+        "AND r.status='done' ORDER BY r.id DESC",
+        (cfg.variant, kind, seed, data_id))
+    for row in candidates:
+        try:
+            saved_cfg = C.from_json(row["config_json"])
+            saved_hp = json.loads(row["hp"] or "{}")
+            matches = run_key(saved_cfg, saved_hp, row["seed"], row["kind"], data_id) == key
+        except (KeyError, TypeError, ValueError):
+            matches = False
+        if matches and usable(row):
+            db.run("UPDATE runs SET key=? WHERE id=?", (key, row["id"]))
+            db.commit()
+            return db.one("SELECT id, n_params FROM runs WHERE id=?", (row["id"],))
+    return None
 
 
 # ---------------------------------------------------------------- batches
@@ -321,10 +373,10 @@ def tune(cfg, cfg_of, db, log, data, names, spawn=None):
         for i, hp in enumerate(trials):
             c = with_hp(vc, hp)
             key = run_key(c, hp, cfg.seed, "tune", data.id)
-            row = db.one("SELECT val_warm, val_cold FROM runs WHERE key=? AND status='done'", (key,))
+            row = completed_run(db, c, hp, cfg.seed, "tune", data.id)
             if row is None:
                 submit(cfg, db, log, data, dev, v, c, "tune", cfg.seed, i, hp, key, spawn, f"{v} trial {i + 1}/{len(trials)}")
-                row, ran = db.one("SELECT val_warm, val_cold FROM runs WHERE key=? AND status='done'", (key,)), ran + 1
+                row, ran = completed_run(db, c, hp, cfg.seed, "tune", data.id), ran + 1
             done += 1
             scores.append((row["val_warm"] + (row["val_cold"] if vc.family in COLD_AWARE else 0.0), hp))
             if pb:
@@ -354,9 +406,10 @@ def train(cfg, cfg_of, db, log, data, names, seeds, spawn=None):
         c = with_hp(vc, hp)
         for s in ([0] if vc.family in NO_TRAIN else seeds):
             key = run_key(c, hp, s, "final", data.id)
-            if db.one("SELECT id FROM runs WHERE key=? AND status='done'", (key,)) is None:
+            existing = completed_run(db, c, hp, s, "final", data.id)
+            if existing is None:
                 submit(cfg, db, log, data, dev, v, c, "final", s, 0, hp, key, spawn, f"{v} s{s}")
-                r = db.one("SELECT best_epoch, val_warm, val_cold, seconds FROM runs WHERE key=?", (key,))
+                r = db.one("SELECT best_epoch, val_warm, val_cold, seconds FROM runs WHERE key=? AND status='done'", (key,))
                 n_new += 1
                 log.info(f"{v} s{s} done: best epoch {r['best_epoch']}, val NDCG@10 warm {r['val_warm']:.4f} cold {r['val_cold']:.4f} | {fmt_time(r['seconds'])} | {_eta(done + 1, n_new, total, t0)}")
             done += 1
