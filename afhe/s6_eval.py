@@ -171,9 +171,14 @@ def run(cfg, db, log, force=False):
             rows, cold, arrays = ev.evaluate(m, "test", view == "", desc=tag)
             ev.store(r["id"], "test" + sfx, rows, cold, arrays)
             v = {(s, k): x for s, k, x, _ in rows}
+            cv = {(s, k): x for s, k, x, _ in cold}
             done += 1
-            log.info(f"{tag}: NDCG@10 all {v[('all', 'ndcg@10')]:.4f} sparse {v.get(('sparse', 'ndcg@10'), float('nan')):.4f} "
-                     f"cold {v.get(('cold', 'ndcg@10'), float('nan')):.4f} | {fmt_time(time.time() - e0)}")
+            log.info(f"{tag}: NDCG@10 all {v[('all', 'ndcg@10')]:.4f} "
+                     f"warm {v.get(('warm', 'ndcg@10'), float('nan')):.4f} "
+                     f"warm-macro {v.get(('warm_macro', 'ndcg@10'), float('nan')):.4f} "
+                     f"cold targets {v.get(('cold', 'ndcg@10'), float('nan')):.4f} "
+                     f"cold-only pool {cv.get(('cold', 'ndcg@10'), float('nan')):.4f} "
+                     f"sparse {v.get(('sparse', 'ndcg@10'), float('nan')):.4f} | {fmt_time(time.time() - e0)}")
     pb.close()
     db.stage_finish("eval", fingerprint(cfg, "eval", extra=[data.id]), time.time() - t0, {"views_evaluated": done, "runs_total": len(runs), "test_users": len(ev.idx["test"]), "ks": list(ks), "reference": rname})
     log.info(f"evaluation finished: {done} views in {fmt_time(time.time() - t0)} ({len(ev.idx['test']):,} test users, {data.p.n_items:,} items)")
