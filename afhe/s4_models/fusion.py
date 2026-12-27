@@ -34,7 +34,7 @@ BIN_EDGES = (1, 2, 3, 4, 5, 6, 11, 21, 51)   # count bins n = 0, 1, 2, 3, 4, 5, 
 
 
 def bin_of(n):
-    return torch.bucketize(n, torch.tensor(BIN_EDGES, device=n.device, dtype=n.dtype), right=True)
+    return torch.bucketize(n.contiguous(), torch.tensor(BIN_EDGES, device=n.device, dtype=n.dtype), right=True)
 
 
 class Fuser(nn.Module):
