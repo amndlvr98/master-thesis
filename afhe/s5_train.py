@@ -196,7 +196,7 @@ def _save_ckpt(db, key, ep, model, opt, best, bad, info, spent):
     db.commit()
 
 
-def fit(cfg, data, dev, seed, log=None, desc="", db=None, key=None, epochs=None, validate=True):
+def fit(cfg, data, dev, seed, log=None, desc="", db=None, key=None, epochs=None, validate=True, monitor_validation=False):
     """Train one model; the best epoch (warm-validation NDCG@10, early stopping) is restored. With db + key, an epoch checkpoint is kept in the
     database and an interrupted job continues from it. epochs / validate=False: train a fixed number of epochs without validation (the item-blocked
     fold experts of stage 1 reuse the epoch count chosen for the base experts). Returns (model, info)."""
@@ -266,7 +266,7 @@ def fit(cfg, data, dev, seed, log=None, desc="", db=None, key=None, epochs=None,
             pb.set_postfix(loss=f"{tot / nb:.4f}")
         pb.close()
         epoch_sec = time.time() - e0
-        v = _val(model, data, cfg, dev) if validate else {"warm": 0.0, "cold": 0.0}
+        v = _val(model, data, cfg, dev) if (validate or monitor_validation) else {"warm": 0.0, "cold": 0.0}
         info["history"].append({"epoch": ep, "loss": tot / nb, "warm": v["warm"], "cold": v["cold"], "sec": epoch_sec})
         if not validate or v["warm"] > best["warm"]:
             best, bad, info["best_epoch"] = {**v, "state": _params(model)}, 0, ep
@@ -278,8 +278,24 @@ def fit(cfg, data, dev, seed, log=None, desc="", db=None, key=None, epochs=None,
             el = spent + time.time() - t0
             eta = el / max(ep, 1) * max(0, E - ep)
             rate = nb / max(epoch_sec, 1e-9)
-            status = f"best epoch {info['best_epoch']}" + (", improved" if improved else f", patience {bad}/{t.patience}")
-            validation = f"val NDCG@10 warm {v['warm']:.4f} cold {v['cold']:.4f}" if validate else "validation disabled"
+            if validate:
+                status = f"warm-best epoch {info['best_epoch']}" + (", improved" if improved else f", patience {bad}/{t.patience}")
+            else:
+                status = "fixed schedule; no validation-based checkpoint selection"
+            if validate or monitor_validation:
+                previous = info["history"][:-1]
+                def metric_status(value, key_name):
+                    prior = [h[key_name] for h in previous if h.get(key_name) is not None]
+                    if not prior:
+                        return "baseline"
+                    delta = value - max(prior)
+                    return f"{'improved' if delta > 1e-12 else 'not improved'} vs best ({delta:+.4f})"
+                validation = (f"val NDCG@10 warm {v['warm']:.4f} ({metric_status(v['warm'], 'warm')}) "
+                              f"cold {v['cold']:.4f} ({metric_status(v['cold'], 'cold')})")
+                if monitor_validation and not validate:
+                    validation += " [monitor only; fixed epochs]"
+            else:
+                validation = "validation disabled"
             log.info(f"{desc} epoch {ep}/{E} | loss {tot / max(nb, 1):.4f} | {validation} | "
                      f"{nb} batches, {rate:.2f} batch/s | {epoch_sec:.1f}s | {status} | "
                      f"elapsed {fmt_time(el)}, ETA {fmt_time(eta)}")
