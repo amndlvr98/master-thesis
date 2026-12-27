@@ -198,8 +198,8 @@ def _save_ckpt(db, key, ep, model, opt, best, bad, info, spent):
 
 def fit(cfg, data, dev, seed, log=None, desc="", db=None, key=None, epochs=None, validate=True, monitor_validation=False):
     """Train one model; the best epoch (warm-validation NDCG@10, early stopping) is restored. With db + key, an epoch checkpoint is kept in the
-    database and an interrupted job continues from it. epochs / validate=False: train a fixed number of epochs without validation (the item-blocked
-    fold experts of stage 1 reuse the epoch count chosen for the base experts). Returns (model, info)."""
+    database and an interrupted job continues from it. epochs / validate=False: train a fixed schedule without validation-based early stopping.
+    monitor_validation=True reports warm/cold NDCG@10 for fixed-schedule fold experts without using it for checkpoint selection. Returns (model, info)."""
     torch.manual_seed(seed)
     t, rng, t0 = cfg.train, np.random.default_rng(seed), time.time()
     E = epochs or t.epochs
@@ -632,9 +632,14 @@ def train(cfg, cfg_of, db, log, data, names, seeds, spawn=None, parallel=1):
                 raise RuntimeError(f"{desc}: worker exited successfully but no completed final run was saved")
             n_new += 1
             done += 1
-            log.info(f"{desc} completed and saved | best epoch result reused from database")
+            key = run_key(c, hp, seed, "final", data.id)
+            row = db.one("SELECT best_epoch, val_warm, val_cold, seconds FROM runs WHERE key=? AND status='done'", (key,))
+            if row is None:
+                raise RuntimeError(f"{desc}: completed worker result disappeared from the database")
+            log.info(f"{desc} done: best epoch {row['best_epoch']}, val NDCG@10 warm {row['val_warm']:.4f} cold {row['val_cold']:.4f} "
+                     f"| {fmt_time(row['seconds'])} | {_eta(done, max(n_new, 1), total, t0)}")
     if pb:
         pb.close()
-    log.info(f"training finished: {n_new} new runs in {fmt_time(time.time() - t0)}")
+    log.info(f"training finished: {done}/{total} runs complete ({n_new} new, {total - n_new} reused/skipped) in {fmt_time(time.time() - t0)}")
     return n_new
 
