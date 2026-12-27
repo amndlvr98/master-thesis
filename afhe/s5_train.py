@@ -214,7 +214,14 @@ def fit(cfg, data, dev, seed, log=None, desc="", db=None, key=None, epochs=None,
     best, bad, start, spent = {"warm": -1.0, "cold": 0.0, "state": None}, 0, 1, 0.0
     full = t.loss == "full" or getattr(model, "staged", False)        # experts of the staged scheme always use the full softmax
     not_train = torch.from_numpy(data.p.counts[1:] == 0).to(dev)[None, :]   # full softmax runs over TRAINING items only (no held-out item identity leaks)
-    ck = db.one("SELECT data FROM ckpt WHERE key=?", (key,)) if db is not None and key else None
+    # Fixed-schedule fold experts do not select/restore a best epoch. Avoid
+    # serializing a second CPU copy of the full model every epoch; this is
+    # especially important when several fold workers share a memory-limited VM.
+    resume_ckpt = bool(validate and db is not None and key)
+    if db is not None and key and not validate:
+        db.run("DELETE FROM ckpt WHERE key=?", (key,))
+        db.commit()
+    ck = db.one("SELECT data FROM ckpt WHERE key=?", (key,)) if resume_ckpt else None
     if ck is not None:
         s = torch.load(io.BytesIO(ck["data"]), map_location=dev)
         model.load_state_dict(s["model"], strict=False)
@@ -268,11 +275,18 @@ def fit(cfg, data, dev, seed, log=None, desc="", db=None, key=None, epochs=None,
         epoch_sec = time.time() - e0
         v = _val(model, data, cfg, dev) if (validate or monitor_validation) else {"warm": 0.0, "cold": 0.0}
         info["history"].append({"epoch": ep, "loss": tot / nb, "warm": v["warm"], "cold": v["cold"], "sec": epoch_sec})
-        if not validate or v["warm"] > best["warm"]:
-            best, bad, info["best_epoch"] = {**v, "state": _params(model)}, 0, ep
-            improved = True
+        if validate:
+            if v["warm"] > best["warm"]:
+                best, bad, info["best_epoch"] = {**v, "state": _params(model)}, 0, ep
+                improved = True
+            else:
+                bad += 1
+                improved = False
         else:
-            bad += 1
+            # Fixed-schedule folds keep the final epoch in-place. Monitoring
+            # metrics must not trigger a full model snapshot or checkpoint copy.
+            best = {**v, "state": None}
+            info["best_epoch"] = ep
             improved = False
         if log:
             el = spent + time.time() - t0
@@ -299,11 +313,12 @@ def fit(cfg, data, dev, seed, log=None, desc="", db=None, key=None, epochs=None,
             log.info(f"{desc} epoch {ep}/{E} | loss {tot / max(nb, 1):.4f} | {validation} | "
                      f"{nb} batches, {rate:.2f} batch/s | {epoch_sec:.1f}s | {status} | "
                      f"elapsed {fmt_time(el)}, ETA {fmt_time(eta)}")
-        if db is not None and key:
+        if resume_ckpt:
             _save_ckpt(db, key, ep, model, opt, best, bad, info, spent + time.time() - t0)
         epoch_pb.update(1)
     epoch_pb.close()
-    model.load_state_dict(best["state"], strict=False)
+    if best["state"] is not None:
+        model.load_state_dict(best["state"], strict=False)
     return model, {**info, "val_warm": best["warm"], "val_cold": best["cold"], "seconds": spent + time.time() - t0}
 
 
