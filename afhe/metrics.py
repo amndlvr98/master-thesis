@@ -32,30 +32,52 @@ def rank_instances(model, instances, data, dev, batch=64, desc=None, topk=0, poo
     model.eval()
     acc = {}
     put = lambda key, v: acc.setdefault(key, []).append(v)
-    for s in (bar(range(0, len(instances), batch), desc=desc, unit="batch", leave=False) if desc else range(0, len(instances), batch)):
-        ch = instances[s:s + batch]
-        users, hist = pad_batch(ch, L, dev)
-        tgt = torch.tensor([t for _, _, t in ch], device=dev)
-        seen = torch.zeros(len(ch), N + 1, dtype=torch.bool, device=dev).scatter_(1, hist, True)[:, 1:]
-        parts = None
-        if ws is None:
-            score, parts = model(users, hist, None)                           # [B, N] over items 1..N
-            scores = {None: score}
-        else:
-            s0, x = model.decomp(users, hist)
-            scores = {w: s0 + w * x for w in ws}
-        for w, score in scores.items():
-            score = score.masked_fill(seen, float("-inf"))
-            put(("r", w), _rank(score, tgt))
-            if w is not None:
-                continue
-            if topk:
-                put("top", (score.topk(topk, dim=1).indices + 1).cpu())
-            for k, m in pm.items():
-                put(("p", k), _rank(score.masked_fill(~m, float("-inf")), tgt, m[0][tgt - 1]))
-            if experts and parts is not None and parts.get("S") is not None and len(parts["S"]) > 1:
-                for k, sk in zip(model.K, parts["S"]):
-                    put(("e", k), _rank(sk.masked_fill(seen, float("-inf")), tgt))
+    # CUDA validation can have a much smaller per-process allocator budget than
+    # device-wide free memory suggests (e.g. 0.9 / parallel workers). Retry a
+    # failed validation chunk at half size instead of aborting the whole run.
+    pos, chunk_size = 0, max(1, int(batch))
+    while pos < len(instances):
+        size = min(chunk_size, len(instances) - pos)
+        ch = instances[pos:pos + size]
+        try:
+            users, hist = pad_batch(ch, L, dev)
+            tgt = torch.tensor([t for _, _, t in ch], device=dev)
+            seen = torch.zeros(len(ch), N + 1, dtype=torch.bool, device=dev).scatter_(1, hist, True)[:, 1:]
+            parts = None
+            if ws is None:
+                score, parts = model(users, hist, None)                           # [B, N] over items 1..N
+                scores = {None: score}
+            else:
+                s0, x = model.decomp(users, hist)
+                scores = {w: s0 + w * x for w in ws}
+            for w, score in scores.items():
+                score = score.masked_fill(seen, float("-inf"))
+                put(("r", w), _rank(score, tgt))
+                if w is not None:
+                    continue
+                if topk:
+                    put("top", (score.topk(topk, dim=1).indices + 1).cpu())
+                for k, m in pm.items():
+                    put(("p", k), _rank(score.masked_fill(~m, float("-inf")), tgt, m[0][tgt - 1]))
+                if experts and parts is not None and parts.get("S") is not None and len(parts["S"]) > 1:
+                    for k, sk in zip(model.K, parts["S"]):
+                        put(("e", k), _rank(sk.masked_fill(seen, float("-inf")), tgt))
+        except torch.cuda.OutOfMemoryError:
+            if dev != "cuda" or size <= 1:
+                raise
+            # This evaluator appends results only after successful scoring; clear
+            # failed temporaries and retry the same users with a smaller chunk.
+            import gc
+            for name in ("users", "hist", "tgt", "seen", "parts", "score", "scores", "s0", "x"):
+                if name in locals():
+                    del locals()[name]
+            gc.collect()
+            torch.cuda.empty_cache()
+            chunk_size = max(1, size // 2)
+            continue
+        pos += size
+        if desc:
+            pass
     cat = lambda key: torch.cat(acc[key]).numpy()
     if ws is not None:
         return {w: cat(("r", w)) for w in ws}
