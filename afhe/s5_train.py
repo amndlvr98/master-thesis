@@ -540,7 +540,7 @@ def tune(cfg, cfg_of, db, log, data, names, spawn=None, parallel=1):
             row = completed_run(db, c, hp, cfg.seed, "tune", data.id)
             if row is not None:
                 log.info(f"{v} trial {i + 1}/{len(trials)}: reusing completed tuning result")
-                scores_by_variant[v].append((row["val_warm"] + (row["val_cold"] if vc.family in COLD_AWARE else 0.0), hp))
+                scores_by_variant[v].append((row["val_warm"] + (row["val_cold"] if vc.family in COLD_AWARE else 0.0), hp, row["val_warm"], row["val_cold"]))
                 done += 1
                 if pb:
                     pb.update(1)
@@ -556,7 +556,7 @@ def tune(cfg, cfg_of, db, log, data, names, spawn=None, parallel=1):
                     raise RuntimeError(f"{desc}: worker exited without saving a completed tuning result")
                 ran += 1
                 done += 1
-                scores_by_variant[v].append((row["val_warm"] + (row["val_cold"] if vc.family in COLD_AWARE else 0.0), hp))
+                scores_by_variant[v].append((row["val_warm"] + (row["val_cold"] if vc.family in COLD_AWARE else 0.0), hp, row["val_warm"], row["val_cold"]))
                 if pb:
                     pb.update(1)
 
@@ -568,17 +568,18 @@ def tune(cfg, cfg_of, db, log, data, names, spawn=None, parallel=1):
                 raise RuntimeError(f"{desc}: worker exited successfully but no completed result was saved")
             ran += 1
             done += 1
-            scores_by_variant[v].append((row["val_warm"] + (row["val_cold"] if vc.family in COLD_AWARE else 0.0), hp))
+            scores_by_variant[v].append((row["val_warm"] + (row["val_cold"] if vc.family in COLD_AWARE else 0.0), hp, row["val_warm"], row["val_cold"]))
 
     for v, vc, trials in plan:
         scores = scores_by_variant[v]
         if len(scores) != len(trials):
             raise RuntimeError(f"{v}: expected {len(trials)} tuning results, found {len(scores)}")
-        obj, hp = max(scores, key=lambda item: item[0])
+        obj, hp, warm, cold = max(scores, key=lambda item: item[0])
         db.run("INSERT OR REPLACE INTO best_hp(variant, hp, objective, trials, data_id) VALUES (?,?,?,?,?)", (v, json.dumps(hp), obj, len(trials), data.id))
         db.commit()
-        results[v] = {"hp": hp, "objective": round(obj, 4)}
-        log.info(f"{v}: best {hp or 'defaults'} (objective {obj:.4f})")
+        results[v] = {"hp": hp, "objective": round(obj, 4), "val_warm": round(warm, 4), "val_cold": round(cold, 4)}
+        log.info(f"{v}: best {hp or 'defaults'} | objective {obj:.4f} | "
+                 f"val NDCG@10 warm {warm:.4f} cold {cold:.4f}")
     if pb:
         pb.close()
     log.info(f"tuning finished: {total} trials ({ran} run now, {total - ran} already stored) in {fmt_time(time.time() - t0)}")
