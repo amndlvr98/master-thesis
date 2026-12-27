@@ -39,6 +39,7 @@ def rank_instances(model, instances, data, dev, batch=64, desc=None, topk=0, poo
     while pos < len(instances):
         size = min(chunk_size, len(instances) - pos)
         ch = instances[pos:pos + size]
+        users = hist = tgt = seen = parts = score = scores = s0 = x = None
         try:
             users, hist = pad_batch(ch, L, dev)
             tgt = torch.tensor([t for _, _, t in ch], device=dev)
@@ -68,9 +69,7 @@ def rank_instances(model, instances, data, dev, batch=64, desc=None, topk=0, poo
             # This evaluator appends results only after successful scoring; clear
             # failed temporaries and retry the same users with a smaller chunk.
             import gc
-            for name in ("users", "hist", "tgt", "seen", "parts", "score", "scores", "s0", "x"):
-                if name in locals():
-                    del locals()[name]
+            users = hist = tgt = seen = parts = score = scores = s0 = x = None
             gc.collect()
             torch.cuda.empty_cache()
             chunk_size = max(1, size // 2)
