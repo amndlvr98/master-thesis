@@ -101,7 +101,7 @@ def train_fuser(cfg, data, srcs, dev, seed, log, desc="", val_model=None):
         if log:
             reason = "training-free RRF gate" if cfg.model.gate == "rrf" else "no trainable gate parameters"
             log.info(f"{desc} gate | mode={cfg.model.gate} | branches={','.join(fuser.K)} | "
-                     f"trainable parameters={sum(q.numel() for q in params):,} | skipped optimization ({reason})")
+                     f"optimizer parameters={0 if cfg.model.gate == 'rrf' else sum(q.numel() for q in params):,} | skipped optimization ({reason})")
         return fuser.eval()
     if val_model is None:
         raise ValueError("train_fuser requires the base expert as val_model for per-epoch warm/cold validation")
@@ -114,14 +114,16 @@ def train_fuser(cfg, data, srcs, dev, seed, log, desc="", val_model=None):
                  f"crossfit={bool(f.crossfit)} folds={f.folds if f.crossfit else 0} | "
                  f"gate train targets={sum(len(e) for _, e in tr):,} held-out targets={sum(len(e) for _, e in ho):,} | "
                  f"validation targets warm={n_warm:,} cold={n_cold:,} | "
-                 f"trainable parameters={sum(q.numel() for q in params):,}")
+                 f"optimizer parameters={sum(q.numel() for q in params):,}")
     opt, lam_h, bad = torch.optim.Adam(params, lr=f.lr), cfg.train.lambda_entropy, 0
     gate_t0 = time.time()
     best = (float("inf"), {k: v.detach().clone() for k, v in fuser.state_dict().items()})
+    best_ep, epochs_run = 0, 0
     best_warm, best_cold = float("-inf"), float("-inf")
     epoch_pb = bar(total=f.epochs, desc=f"{desc} gate epochs", unit="epoch", level="epoch", position=0)
     for ep in range(1, f.epochs + 1):
         epoch_t0 = time.time()
+        epochs_run = ep
         fuser.train()
         for net, chunk in bar(_batches(tr, f.batch_users, rng), desc=f"{desc} gate epoch {ep}/{f.epochs}", unit="batch", leave=False, level="batch", position=1):
             opt.zero_grad()
@@ -132,7 +134,7 @@ def train_fuser(cfg, data, srcs, dev, seed, log, desc="", val_model=None):
         with torch.no_grad():
             val = float(np.mean([float(_loss(fuser, net, chunk, data, dev, 0.0)) for net, chunk in _batches(ho, f.batch_users, rng) if len(chunk)] or [0.0]))
         if val < best[0]:
-            best, bad, improved = (val, {k: v.detach().clone() for k, v in fuser.state_dict().items()}), 0, True
+            best, bad, improved, best_ep = (val, {k: v.detach().clone() for k, v in fuser.state_dict().items()}), 0, True, ep
         else:
             bad, improved = bad + 1, False
         # Monitor true validation ranking quality every epoch. This is diagnostic
@@ -161,6 +163,10 @@ def train_fuser(cfg, data, srcs, dev, seed, log, desc="", val_model=None):
             break
     epoch_pb.close()
     fuser.load_state_dict(best[1])
+    if log:
+        stop_reason = "early stopping" if epochs_run < f.epochs else "epoch budget exhausted"
+        log.info(f"{desc} gate finished | epochs run {epochs_run}/{f.epochs} | best epoch {best_ep} "
+                 f"| best held-out CE {best[0]:.4f} | {stop_reason} | checkpoint selected by held-out CE")
     return fuser.eval()
 
 
