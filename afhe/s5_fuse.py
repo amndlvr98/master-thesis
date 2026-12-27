@@ -11,7 +11,7 @@ import torch
 import torch.nn.functional as F
 from .constants import COLLABORATIVE
 from .metrics import pad_batch
-from .progress import bar
+from .progress import bar, fmt_time
 from .s4_models import BIN_EDGES, Fused, Fuser, bin_of
 
 
@@ -100,9 +100,11 @@ def train_fuser(cfg, data, srcs, dev, seed, log, desc=""):
     if cfg.model.gate == "rrf" or not params:
         return fuser
     opt, lam_h, bad = torch.optim.Adam(params, lr=f.lr), cfg.train.lambda_entropy, 0
+    gate_t0 = time.time()
     best = (float("inf"), {k: v.detach().clone() for k, v in fuser.state_dict().items()})
     epoch_pb = bar(total=f.epochs, desc=f"{desc} gate epochs", unit="epoch", level="epoch", position=0)
     for ep in range(1, f.epochs + 1):
+        epoch_t0 = time.time()
         fuser.train()
         for net, chunk in bar(_batches(tr, f.batch_users, rng), desc=f"{desc} gate epoch {ep}/{f.epochs}", unit="batch", leave=False, level="batch", position=1):
             opt.zero_grad()
@@ -113,11 +115,15 @@ def train_fuser(cfg, data, srcs, dev, seed, log, desc=""):
         with torch.no_grad():
             val = float(np.mean([float(_loss(fuser, net, chunk, data, dev, 0.0)) for net, chunk in _batches(ho, f.batch_users, rng) if len(chunk)] or [0.0]))
         if val < best[0]:
-            best, bad = (val, {k: v.detach().clone() for k, v in fuser.state_dict().items()}), 0
+            best, bad, improved = (val, {k: v.detach().clone() for k, v in fuser.state_dict().items()}), 0, True
         else:
-            bad += 1
+            bad, improved = bad + 1, False
         if log:
-            log.info(f"gate epoch {ep}/{f.epochs}: held-out cross-entropy {val:.4f}")
+            elapsed = time.time() - gate_t0
+            eta = elapsed / ep * max(0, f.epochs - ep)
+            status = f"best held-out CE {best[0]:.4f}, improved" if improved else f"not improved, patience {bad}/{f.patience}"
+            log.info(f"{desc} gate epoch {ep}/{f.epochs} | held-out CE {val:.4f} | {status} | "
+                     f"{time.time() - epoch_t0:.1f}s | elapsed {fmt_time(elapsed)}, ETA {fmt_time(eta)}")
         epoch_pb.update(1)
         if bad >= f.patience:
             break
@@ -138,7 +144,7 @@ def fit_staged(cfg, data, dev, seed, log=None, desc="", db=None, key=None):
     if f.crossfit:
         fold = item_folds(p, f.folds, seed)
         for k in range(f.folds):
-            net, _ = fit(cfg, fold_data(data, fold, k), dev, seed + 1 + k, log, f"{desc} fold {k + 1}/{f.folds}", db, sub(f"f{k}"), epochs=max(info["best_epoch"], 1), validate=False)
+            net, _ = fit(cfg, fold_data(data, fold, k), dev, seed + 1 + k, log, f"{desc} fold {k + 1}/{f.folds}", db, sub(f"f{k}"), epochs=max(info["best_epoch"], 1), validate=False, monitor_validation=True)
             srcs.append((net, train_examples(p, data.L, lambda i, k=k: fold[i] == k, f.max_examples // f.folds, rng)))
         srcs.append((base, list(p.val)))
     else:
@@ -148,5 +154,11 @@ def fit_staged(cfg, data, dev, seed, log=None, desc="", db=None, key=None):
     fuser = train_fuser(cfg, data, srcs, dev, seed, log, desc)
     model = Fused(base, fuser).eval()
     v = _val(model, data, cfg, dev)
+    if log:
+        dw, dc = v["warm"] - info["val_warm"], v["cold"] - info["val_cold"]
+        sw = "improved" if dw > 1e-12 else "not improved"
+        sc = "improved" if dc > 1e-12 else "not improved"
+        log.info(f"{desc} fused validation vs base experts | NDCG@10 warm {v['warm']:.4f} ({dw:+.4f}, {sw}) "
+                 f"cold {v['cold']:.4f} ({dc:+.4f}, {sc})")
     n_gate = sum(q.numel() for q in fuser.parameters() if q.requires_grad)
     return model, {**info, "val_warm": v["warm"], "val_cold": v["cold"], "n_params": info["n_params"] + n_gate, "seconds": info["seconds"] + time.time() - t1}
