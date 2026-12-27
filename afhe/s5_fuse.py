@@ -9,7 +9,7 @@ import dataclasses, time
 import numpy as np
 import torch
 import torch.nn.functional as F
-from .constants import COLLABORATIVE
+from .constants import COLD, COLLABORATIVE
 from .metrics import pad_batch
 from .progress import bar, fmt_time
 from .s4_models import BIN_EDGES, Fused, Fuser, bin_of
@@ -84,7 +84,7 @@ def _loss(fuser, net, chunk, data, dev, lam_h):
     return loss + lam_h * (g * torch.log(g + 1e-9)).sum(-1).mean() if lam_h > 0 and g is not None else loss
 
 
-def train_fuser(cfg, data, srcs, dev, seed, log, desc=""):
+def train_fuser(cfg, data, srcs, dev, seed, log, desc="", val_model=None):
     """Stage 2. srcs = [(frozen expert net, [(user, history, target)])]. A share `fuse.holdout` of every source is held out for early stopping."""
     f, rng = cfg.fuse, np.random.default_rng(seed)
     torch.manual_seed(seed)
@@ -98,10 +98,27 @@ def train_fuser(cfg, data, srcs, dev, seed, log, desc=""):
     fill_rho(fuser, tr, data, dev, f.batch_users, rng)
     params = [q for q in fuser.parameters() if q.requires_grad]
     if cfg.model.gate == "rrf" or not params:
-        return fuser
+        if log:
+            reason = "training-free RRF gate" if cfg.model.gate == "rrf" else "no trainable gate parameters"
+            log.info(f"{desc} gate | mode={cfg.model.gate} | branches={','.join(fuser.K)} | "
+                     f"trainable parameters={sum(q.numel() for q in params):,} | skipped optimization ({reason})")
+        return fuser.eval()
+    if val_model is None:
+        raise ValueError("train_fuser requires the base expert as val_model for per-epoch warm/cold validation")
+    from .s5_train import _val
+    val_targets = data.p.val
+    n_cold = sum(data.p.segment[t] == COLD for _, _, t in val_targets)
+    n_warm = len(val_targets) - n_cold
+    if log:
+        log.info(f"{desc} gate setup | mode={cfg.model.gate} | branches={','.join(fuser.K)} | "
+                 f"crossfit={bool(f.crossfit)} folds={f.folds if f.crossfit else 0} | "
+                 f"gate train targets={sum(len(e) for _, e in tr):,} held-out targets={sum(len(e) for _, e in ho):,} | "
+                 f"validation targets warm={n_warm:,} cold={n_cold:,} | "
+                 f"trainable parameters={sum(q.numel() for q in params):,}")
     opt, lam_h, bad = torch.optim.Adam(params, lr=f.lr), cfg.train.lambda_entropy, 0
     gate_t0 = time.time()
     best = (float("inf"), {k: v.detach().clone() for k, v in fuser.state_dict().items()})
+    best_warm, best_cold = float("-inf"), float("-inf")
     epoch_pb = bar(total=f.epochs, desc=f"{desc} gate epochs", unit="epoch", level="epoch", position=0)
     for ep in range(1, f.epochs + 1):
         epoch_t0 = time.time()
@@ -118,11 +135,26 @@ def train_fuser(cfg, data, srcs, dev, seed, log, desc=""):
             best, bad, improved = (val, {k: v.detach().clone() for k, v in fuser.state_dict().items()}), 0, True
         else:
             bad, improved = bad + 1, False
+        # Monitor true validation ranking quality every epoch. This is diagnostic
+        # only; held-out CE remains the sole gate checkpoint/early-stopping metric.
+        fuser.eval()
+        val_metrics = _val(Fused(val_model, fuser).eval(), data, cfg, dev)
+        warm_delta = val_metrics["warm"] - best_warm
+        cold_delta = val_metrics["cold"] - best_cold
+        warm_status = "baseline" if best_warm == float("-inf") else (
+            f"improved vs best ({warm_delta:+.4f})" if warm_delta > 1e-12 else f"not improved vs best ({warm_delta:+.4f})")
+        cold_status = "baseline" if best_cold == float("-inf") else (
+            f"improved vs best ({cold_delta:+.4f})" if cold_delta > 1e-12 else f"not improved vs best ({cold_delta:+.4f})")
+        best_warm = max(best_warm, val_metrics["warm"])
+        best_cold = max(best_cold, val_metrics["cold"])
         if log:
             elapsed = time.time() - gate_t0
             eta = elapsed / ep * max(0, f.epochs - ep)
-            status = f"best held-out CE {best[0]:.4f}, improved" if improved else f"not improved, patience {bad}/{f.patience}"
+            status = (f"best held-out CE {best[0]:.4f}, improved; patience 0/{f.patience}"
+                      if improved else f"best held-out CE {best[0]:.4f}, not improved; patience {bad}/{f.patience}")
             log.info(f"{desc} gate epoch {ep}/{f.epochs} | held-out CE {val:.4f} | {status} | "
+                     f"val NDCG@10 warm {val_metrics['warm']:.4f} ({warm_status}) "
+                     f"cold {val_metrics['cold']:.4f} ({cold_status}) [monitor only; CE selects checkpoint] | "
                      f"{time.time() - epoch_t0:.1f}s | elapsed {fmt_time(elapsed)}, ETA {fmt_time(eta)}")
         epoch_pb.update(1)
         if bad >= f.patience:
@@ -151,7 +183,7 @@ def fit_staged(cfg, data, dev, seed, log=None, desc="", db=None, key=None):
         srcs.append((base, train_examples(p, data.L, lambda i: True, f.max_examples, rng)))
     if log:
         log.info(f"gate training on {sum(len(e) for _, e in srcs):,} {'out-of-fold' if f.crossfit else 'in-sample'} targets")
-    fuser = train_fuser(cfg, data, srcs, dev, seed, log, desc)
+    fuser = train_fuser(cfg, data, srcs, dev, seed, log, desc, val_model=base)
     model = Fused(base, fuser).eval()
     v = _val(model, data, cfg, dev)
     if log:
