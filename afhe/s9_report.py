@@ -343,7 +343,7 @@ class Report:
     def summary(self):
         tests = self.q("SELECT * FROM tests WHERE data_id=? ORDER BY id", (self.data_id,))
         hyps = self.q("SELECT * FROM hypotheses WHERE data_id=? ORDER BY id", (self.data_id,))
-        s = self.db.stage_info("stats")
+        s = self.db.stage_info("stats") or {}
         delta = s.get("delta_rel", 0.03)
         out = ["<h1>AFHE-Rec results</h1>"]
         n_runs = self.db.scalar("SELECT COUNT(*) FROM runs WHERE kind='final' AND status='done' AND data_id=?", (self.data_id,)) or 0
@@ -389,17 +389,18 @@ class Report:
     def checklist(self):
         db, c = self.db, []
         done = lambda s: bool(db.stage_get(s) and db.stage_get(s)["status"] == "done")
-        pinfo = db.stage_info("protocol")
+        pinfo = db.stage_info("protocol") or {}
         c.append(("Leakage checks passed (no cold item in training; test-cold never a validation target)", "met" if done("protocol") else "not met", "checked every time the protocol is built"))
         c.append(("Segment thresholds recorded", "met" if pinfo.get("thresholds") else "not met", str(pinfo.get("thresholds", ""))))
-        tf = db.stage_info("data").get("text", {}).get("fields", [])
+        tf = (db.stage_info("data") or {}).get("text", {}).get("fields", [])
         c.append(("Item text uses only title, brand, categories, description", "met" if tf and set(tf) <= {"title", "brand", "categories", "description"} else "not met", ", ".join(tf)))
-        c.append(("Evaluation is full ranking over all items", "met" if done("eval") else "not met", f'{db.stage_info("eval").get("test_users", "")} test users'))
+        eval_info = db.stage_info("eval") or {}
+        c.append(("Evaluation is full ranking over all items", "met" if done("eval") else "not met", f'{eval_info.get("test_users", "")} test users'))
         t = self.q("SELECT variant, COUNT(*) n FROM runs WHERE kind='tune' AND data_id=? GROUP BY variant", (self.data_id,))
         c.append(("Equal tuning budget for every tuned model", "met" if t and len({x["n"] for x in t}) == 1 else "not met", ", ".join(f'{x["variant"]}:{x["n"]}' for x in t[:6])))
         k = self.q("SELECT variant, COUNT(*) n FROM runs WHERE kind='final' AND data_id=? AND variant!='popularity' GROUP BY variant", (self.data_id,))
         c.append(("Same number of seeds for every model", "met" if k and len({x["n"] for x in k}) == 1 else "not met", f'{k[0]["n"]} seeds' if k else ""))
-        si = db.stage_info("stats")
+        si = db.stage_info("stats") or {}
         c.append(("Strongest baselines and operating point chosen on validation", "met" if si.get("strongest") else "not met", str(si.get("strongest", ""))))
         cv = si.get("seed_cv_pct", {})
         c.append(("Non-inferiority margin larger than twice the seed noise", "met" if si and (not cv or 2 * max(cv.values()) <= 100 * si.get("delta_rel", .03)) else "not met",
@@ -409,11 +410,13 @@ class Report:
         return c
 
     def data_section(self):
-        d, p, e = self.db.stage_info("data"), self.db.stage_info("protocol"), self.db.stage_info("embed")
+        d, p, e = (self.db.stage_info("data") or {}), (self.db.stage_info("protocol") or {}), (self.db.stage_info("embed") or {})
         out = ["<h2 id=data>Data</h2>"]
         if not d:
             return "".join(out) + "<p>Run <code>python -m afhe prepare</code>.</p>"
-        f = d["final"]
+        f = d.get("final") or {}
+        if not f:
+            return "".join(out) + '<p class="sub">Data-stage counts are unavailable in this saved metadata record.</p>'
         # Older completed data stages stored only the counts. Derive the
         # descriptive statistics so reports remain readable without rerunning
         # the expensive raw-data preparation stage.
@@ -430,15 +433,15 @@ class Report:
         sampled, after = d.get("sampled", {}), d.get("after_kcore", {})
         out.append(f'<p>{users:,} users, {items:,} items, {interactions:,} interactions ({avg_user} per user, {avg_item} per item, density {density}%). '
                    f'Raw sample before the k-core: {sampled.get("users", 0):,} users, {sampled.get("interactions", 0):,} interactions; after the k-core {after.get("users", 0):,} users.</p>')
-        if p:
-            sg = p["segments"]
+        if p and p.get("segments"):
+            sg = p.get("segments") or {}
             mi, mt = max(v["item_pct"] for v in sg.values()) or 1, max(v["test_pct"] for v in sg.values()) or 1
             rows = [[s, f'{v["items"]:,}', {"t": f'{v["item_pct"]}%', "bar": v["item_pct"] / mi, "tone": "s"}, f'{v["test_targets"]:,}', {"t": f'{v["test_pct"]}%', "bar": v["test_pct"] / mt}, f'{v["val_targets"]:,}']
                     for s, v in sg.items()]
-            rows.append(["sparse (tail, few, cold)", "", "", f'{p["sparse_test_targets"]:,}', {"t": f'{p["sparse_test_pct"]}%', "bar": p["sparse_test_pct"] / mt}, ""])
+            rows.append(["sparse (tail, few, cold)", "", "", f'{p.get("sparse_test_targets", 0):,}', {"t": f'{p.get("sparse_test_pct", 0)}%', "bar": p.get("sparse_test_pct", 0) / mt}, ""])
             out.append(self.table("Segments", ["Segment", "Items", "Share of items", "Test targets", "Share of targets", "Validation targets"], rows))
-            out.append(f'<p class="sub">Held-out items: {p["test_cold_items"]} test-cold, {p["val_cold_items"]} validation-cold, {p["natural_cold_items"]} without training interactions for other reasons. '
-                       f'Thresholds: {esc(str(p["thresholds"]))}.</p>')
+            out.append(f'<p class="sub">Held-out items: {p.get("test_cold_items", 0)} test-cold, {p.get("val_cold_items", 0)} validation-cold, {p.get("natural_cold_items", 0)} without training interactions for other reasons. '
+                       f'Thresholds: {esc(str(p.get("thresholds", {})))}.</p>')
         text_info = d.get("text")
         if isinstance(text_info, dict):
             fields = text_info.get("fields") or []
@@ -454,7 +457,7 @@ class Report:
         else:
             out.append('<p class="sub">Item-text metadata is unavailable in this saved data-stage record.</p>')
         if e:
-            out.append(f'<p>Text encoder {esc(e["model"])}, dimension {e["dim"]}, mean {e["tokens_mean"]} tokens, {e["truncated_pct"]}% truncated.</p>')
+            out.append(f'<p>Text encoder {esc(str(e.get("model", "unknown")))}, dimension {e.get("dim", "n/a")}, mean {e.get("tokens_mean", "n/a")} tokens, {e.get("truncated_pct", "n/a")}% truncated.</p>')
         return "".join(out)
 
     def results(self):
@@ -513,7 +516,7 @@ class Report:
         out = ["<h2 id=evidence>Evidence</h2>"]
         if not tests:
             return "".join(out) + "<p>Run <code>python -m afhe stats</code>.</p>"
-        s = self.db.stage_info("stats")
+        s = self.db.stage_info("stats") or {}
         out.append(f'<p>Two-level paired bootstrap, seeds then users (item clusters for segment endpoints), {s.get("bootstrap", "")} resamples. Strongest baselines by validation: <b>{esc(str(s.get("strongest")))}</b>. Margin δ = {s.get("delta_rel")}. P1, P2, P4: Holm; P3: both components at α (intersection-union).</p>')
         strongest = s.get("strongest") or {}
         if isinstance(strongest, dict) and strongest:
