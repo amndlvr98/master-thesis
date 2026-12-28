@@ -763,14 +763,14 @@ class Report:
                 else:
                     out.append("| " + " | ".join(re.sub(r"<[^>]+>", "", c["t"] + (" " + c["sub"] if c.get("sub") else "") if isinstance(c, dict) else html.unescape(str(c))) for c in r) + " |")
             out.append("")
-        base = "\n".join(out) + "\\n"
+        base = "\n".join(out) + "\n"
         data = self.ai_data()
         data["description"] = "Structured AFHE-Rec report values. Missing records are not zero; arrays may be shortened to keep this Markdown export within the 5 MB limit."
         source = data.get("source_data", {})
         priority = ["logs_last_1000", "epochs", "gate", "metrics", "frontier", "strata", "runs"]
         def render():
             payload = json.dumps(data, ensure_ascii=False, indent=2, default=str)
-            return base + "## AI-readable source data\\n\\n" + chr(96) * 3 + "json\\n" + payload + "\\n" + chr(96) * 3 + "\\n"
+            return base + "## AI-readable source data\n\n" + chr(96) * 3 + "json\n" + payload + "\n" + chr(96) * 3 + "\n"
         result = render()
         while len(result.encode("utf-8")) > max_bytes:
             candidates = [(len(rows), name) for name, rows in source.items() if isinstance(rows, list) and len(rows) > 1]
