@@ -135,7 +135,7 @@ def cmd_report(args, cfg):
     if args.export or args.save_html or args.markdown or args.save_md:
         db = Db(db_path(cfg))
         try:
-            rep = s9_report.Report(db, compact=args.compact)
+            rep = s9_report.Report(db, compact=args.compact, semantic_html=args.semantic_html)
             page = rep.page(include_ai=args.ai_readable)
             html_path = args.export or (os.path.join(os.getcwd(), "report.html") if args.save_html else None)
             if html_path:
@@ -200,6 +200,7 @@ def main(argv=None):
     rp.add_argument("--save-html", action="store_true", help="save report.html in the current project directory instead of serving")
     rp.add_argument("--save-md", action="store_true", help="save report.md in the current project directory instead of serving")
     rp.add_argument("--ai-readable", action="store_true", help="embed structured AI-readable JSON in the HTML report")
+    rp.add_argument("--semantic-html", action="store_true", help="add descriptive HTML semantics to tables and charts without embedding extra data")
     rp.add_argument("--compact", action="store_true", help="make exports lighter by reducing displayed logs and minifying report CSS")
     rp.add_argument("--markdown", metavar="FILE", help="write the tables as Markdown (for the thesis) instead of serving")
     faulthandler.enable()  # a native crash prints the Python stack instead of vanishing
