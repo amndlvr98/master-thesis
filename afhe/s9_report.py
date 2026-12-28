@@ -110,47 +110,72 @@ class Report:
         body = ""
         for ri, r in enumerate(rows):
             if isinstance(r, tuple) and r[0] == "group":
-                body += f'<tr class="group" data-row-type="group" data-row-label="{esc(r[1])}"><td colspan="{len(headers)}">{esc(r[1])}</td></tr>'
+                group = str(r[1])
+                semantic_row = (f' data-row-index="{ri}" data-row-key="{esc(group)}"'
+                                f' data-row-label="{esc(group)}" data-row-type="group"') if self.semantic_html else ' data-row-type="group"'
+                cell_semantic = (f' data-row-index="{ri}" data-row-label="{esc(group)}"'
+                                 f' data-column-index="0" data-column-label="{esc(headers[0] if headers else "")}"'
+                                 f' data-value="{esc(group)}"') if self.semantic_html else ""
+                body += (f'<tr class="group"{semantic_row}><td colspan="{len(headers)}"{cell_semantic}>'
+                         f'{esc(group)}</td></tr>')
             else:
-                row_label = str(r[0].get("t", "") if isinstance(r[0], dict) else r[0])
-                row_attr = f' data-row-index="{ri}" data-row-key="{esc(row_label)}"' if self.semantic_html else ""
-                cells = "".join(self._cell(c, headers[ci], row_label) for ci, c in enumerate(r))
+                first = r[0] if r else ""
+                row_label = str(first.get("t", "") if isinstance(first, dict) else
+                                html.unescape(re.sub(r"<[^>]+>", "", str(first))) if isinstance(first, H) else first)
+                row_attr = (f' data-row-index="{ri}" data-row-key="{esc(str(row_label))}"'
+                            f' data-row-label="{esc(str(row_label))}"') if self.semantic_html else ""
+                cells = "".join(self._cell(c, headers[ci], row_label, ci, ri)
+                                for ci, c in enumerate(r))
                 body += f"<tr{row_attr}>" + cells + "</tr>"
         classes = " ".join(x for x in ("text" if text else "", cls) if x)
-        head = "".join(f'<th{" scope=col" if self.semantic_html else ""}{" data-column-index=" + chr(34) + str(i) + chr(34) + " data-column-key=" + chr(34) + esc(h) + chr(34) if self.semantic_html else ""}>{esc(h)}</th>' for i, h in enumerate(headers))
-        caption = f'<caption class="sr-only">{esc(title)}. Each row is an observation; each column describes the named field.</caption>' if self.semantic_html else ""
-        semantic = f' data-report-table="{esc(title)}" data-row-count="{len(rows)}" data-column-count="{len(headers)}" aria-label="{esc(title)}"' if self.semantic_html else ""
-        return f'<div class="wrap"><table{(" class=" + chr(34) + classes + chr(34)) if classes else ""}{semantic}>{caption}<thead><tr>{head}</tr></thead><tbody>{body}</tbody></table></div>'
+        head = "".join(
+            f'<th{" scope=col" if self.semantic_html else ""}'
+            f'{" data-column-index=" + chr(34) + str(i) + chr(34) + " data-column-key=" + chr(34) + esc(h) + chr(34) if self.semantic_html else ""}>'
+            f'{esc(h)}</th>' for i, h in enumerate(headers))
+        caption = (f'<caption class="sr-only">{esc(title)}. Each row is an observation; '
+                   f'each column describes the named field.</caption>') if self.semantic_html else ""
+        semantic = (f' data-report-table="{esc(title)}" data-row-count="{len(rows)}" '
+                    f'data-column-count="{len(headers)}" aria-label="{esc(title)}"') if self.semantic_html else ""
+        return (f'<div class="wrap"><table{(" class=" + chr(34) + classes + chr(34)) if classes else ""}'
+                f'{semantic}>{caption}<thead><tr>{head}</tr></thead><tbody>{body}</tbody></table></div>')
 
-    def _cell(self, c, column=None, row=None):
+    def _cell(self, c, column=None, row=None, column_index=None, row_index=None):
+        classes, styles, meta = [], [], None
         if isinstance(c, H):
-            display = re.sub(r"<[^>]+>", "", str(c))
             content = str(c)
+            display = html.unescape(re.sub(r"<[^>]+>", "", str(c)))
+            meta = {"kind": "trusted-html", "text": display}
         elif isinstance(c, dict):
             display = str(c.get("t", ""))
             content = esc(display) + ("<small>" + esc(c["sub"]) + "</small>" if c.get("sub") else "")
-            cls, st = [], []
             if c.get("bar") is not None:
-                cls.append("bar")
-                st.append("--w:%.0f%%" % (max(0.0, min(1.0, c["bar"])) * 100))
+                classes.append("bar")
+                styles.append("--w:%.0f%%" % (max(0.0, min(1.0, c["bar"])) * 100))
                 if c.get("tone") == "s":
-                    st.append("--bc:rgba(92,107,122,.24)")
+                    styles.append("--bc:rgba(92,107,122,.24)")
             if c.get("div") is not None:
-                st.append("background:" + div_bg(c["div"]))
+                styles.append("background:" + div_bg(c["div"]))
             if c.get("best"):
-                cls.append("best")
-            a = (' class="' + " ".join(cls) + '"') if cls else ""
-            b = (' style="' + ";".join(st) + '"') if st else ""
-            if self.semantic_html:
-                meta = {k: c[k] for k in ("t", "sub", "bar", "tone", "div", "best") if k in c}
-                a += (f' data-column="{esc(str(column or ""))}" data-row="{esc(str(row or ""))}"'
-                      f' data-cell-value="{esc(str(c.get("t", "")))}" data-cell-meta="{esc(json.dumps(meta, ensure_ascii=False, separators=(",", ":")))}"')
-            return f"<td{a}{b}>{content}</td>"
+                classes.append("best")
+            meta = {k: c[k] for k in ("t", "sub", "bar", "tone", "div", "best") if k in c}
         else:
             display = html.unescape(str(c))
             content = esc(display)
-        semantic = f' data-column="{esc(str(column or ""))}" data-row="{esc(str(row or ""))}" data-value="{esc(display)}"' if self.semantic_html else ""
-        return f"<td{semantic}>{content}</td>"
+        attrs = ""
+        if classes:
+            attrs += ' class="' + " ".join(classes) + '"'
+        if styles:
+            attrs += ' style="' + ";".join(styles) + '"'
+        if self.semantic_html:
+            attrs += (f' data-column="{esc(str(column or ""))}" data-row="{esc(str(row or ""))}"'
+                      f' data-column-label="{esc(str(column or ""))}" data-row-label="{esc(str(row or ""))}"'
+                      f' data-column-index="{column_index if column_index is not None else ""}"'
+                      f' data-row-index="{row_index if row_index is not None else ""}"'
+                      f' data-value="{esc(display)}"')
+            if meta is not None:
+                attrs += (f' data-cell-value="{esc(display)}"'
+                          f' data-cell-meta="{esc(json.dumps(meta, ensure_ascii=False, separators=(",", ":")))}"')
+        return f"<td{attrs}>{content}</td>"
 
     def variants(self, present):
         order = list(self.cfg.get("train", {}).get("variants", []))
@@ -989,79 +1014,94 @@ class Report:
                 f'{ai_script}</body></html>')
 
     def markdown(self, max_bytes=5 * 1024 * 1024):
-        out = []
-        for title, headers, rows in self.tables:
-            if title in ("Configuration",):
-                continue
-            out.append(f"### {title}\n\n| " + " | ".join(headers) + " |\n|" + "---|" * len(headers))
-            for r in rows:
-                if isinstance(r, tuple):
-                    out.append(f"| **{r[1]}** |" + " |" * (len(headers) - 1))
-                else:
-                    out.append("| " + " | ".join(re.sub(r"<[^>]+>", "", c["t"] + (" " + c["sub"] if c.get("sub") else "") if isinstance(c, dict) else html.unescape(str(c))) for c in r) + " |")
-            out.append("")
-        base = "\n".join(out) + "\n"
+        """Export rich Markdown plus structured values, never exceeding max_bytes."""
+        tables = [(title, headers, list(rows)) for title, headers, rows in self.tables]
         data = self.ai_data()
-        data["description"] = "Structured AFHE-Rec report values. Missing records are not zero; arrays may be shortened to keep this Markdown export within the 5 MB limit."
+        data["description"] = ("Structured AFHE-Rec report values. Missing records are not zero; "
+                               "arrays and rendered table rows may be shortened to keep this export "
+                               "within the configured byte limit.")
         source = data.get("source_data", {})
         priority = ["logs_last_1000", "epochs", "gate", "metrics", "frontier", "strata", "runs"]
+
+        def cell_text(cell):
+            if isinstance(cell, dict):
+                value = str(cell.get("t", ""))
+                if cell.get("sub"):
+                    value += " " + str(cell["sub"])
+            elif isinstance(cell, H):
+                value = html.unescape(re.sub(r"<[^>]+>", "", str(cell)))
+            else:
+                value = html.unescape(str(cell))
+            return re.sub(r"\\s+", " ", value).replace("|", r"\\|").strip()
+
+        def table_rows_json(rows):
+            result = []
+            for row in rows:
+                if isinstance(row, tuple) and row and row[0] == "group":
+                    result.append({"group": row[1]})
+                else:
+                    result.append([self._ai_cell(cell) for cell in row])
+            return result
+
+        def render_base():
+            out = []
+            for title, headers, rows in tables:
+                if title == "Configuration":
+                    continue
+                out.append(f"### {title}\\n\\n| " + " | ".join(cell_text(h) for h in headers) +
+                           " |\\n|" + "---|" * len(headers))
+                for row in rows:
+                    if isinstance(row, tuple):
+                        out.append(f"| **{cell_text(row[1])}** |" + " |" * (len(headers) - 1))
+                    else:
+                        out.append("| " + " | ".join(cell_text(cell) for cell in row) + " |")
+                out.append("")
+            return "\\n".join(out) + "\\n"
+
         def render():
+            data["report_tables"] = [
+                {"title": title, "columns": headers, "rows": table_rows_json(rows)}
+                for title, headers, rows in tables
+            ]
             payload = json.dumps(data, ensure_ascii=False, indent=2, default=str)
-            return base + "## AI-readable source data\n\n" + chr(96) * 3 + "json\n" + payload + "\n" + chr(96) * 3 + "\n"
+            return (render_base() + "## AI-readable source data\\n\\n" +
+                    chr(96) * 3 + "json\\n" + payload + "\\n" + chr(96) * 3 + "\\n")
+
         result = render()
         while len(result.encode("utf-8")) > max_bytes:
-            candidates = [(len(rows), name) for name, rows in source.items() if isinstance(rows, list) and len(rows) > 1]
+            candidates = []
+            for index, (title, headers, rows) in enumerate(tables):
+                if len(rows) > 1:
+                    candidates.append((len(json.dumps(table_rows_json(rows), ensure_ascii=False)), "table", index))
+            for name, rows in source.items():
+                if isinstance(rows, list) and len(rows) > 1:
+                    candidates.append((len(json.dumps(rows, ensure_ascii=False, default=str)), "source", name))
             if not candidates:
                 break
-            name = next((name for name in priority if name in source and len(source[name]) > 1), max(candidates)[1])
-            rows = source[name]
-            keep = max(1, len(rows) // 2)
-            removed = len(rows) - keep
-            source[name] = rows[-keep:] if name in ("logs_last_1000", "epochs") else rows[:keep]
-            truncated = data.setdefault("truncated_for_size_limit", {})
+            _, kind, key = max(candidates, key=lambda item: item[0])
+            if kind == "table":
+                title, headers, rows = tables[key]
+                keep = max(1, len(rows) // 2)
+                removed = len(rows) - keep
+                tables[key] = (title, headers, rows[:keep])
+                truncated = data.setdefault("truncated_for_size_limit", {})
+                name = "report_tables." + title
+            else:
+                rows = source[key]
+                keep = max(1, len(rows) // 2)
+                removed = len(rows) - keep
+                source[key] = rows[-keep:] if key in ("logs_last_1000", "epochs") else rows[:keep]
+                truncated = data.setdefault("truncated_for_size_limit", {})
+                name = key
             truncated[name] = truncated.get(name, 0) + removed
             result = render()
+
         if len(result.encode("utf-8")) > max_bytes:
-            raise ValueError("Markdown report tables alone exceed the 5 MB export limit; use --compact or export HTML.")
+            # Drop nonessential verbose configuration/stage payloads before failing.
+            data["configuration"] = {"omitted": "size limit"}
+            data["stages"] = {k: {"status": v.get("status")} for k, v in data.get("stages", {}).items()}
+            result = render()
+        if len(result.encode("utf-8")) > max_bytes:
+            raise ValueError(f"Markdown report cannot fit within {max_bytes} bytes even after row truncation.")
         return result
 
-
-def build(db, compact=False, include_ai=False, semantic_html=False):
-    return Report(db, compact=compact, semantic_html=semantic_html).page(include_ai=include_ai)
-
-
-def serve(cfg, host, port, open_browser):
-    path = db_path(cfg)
-
-    class H(BaseHTTPRequestHandler):
-        def do_GET(self):
-            db = Db(path)
-            try:
-                if self.path.startswith("/logs.txt"):
-                    body, ctype = "\n".join(f'{r["ts"]}  [{r["stage"]}] {r["level"]}: {r["msg"]}' for r in db.all("SELECT ts, stage, level, msg FROM log ORDER BY id")).encode(), "text/plain; charset=utf-8"
-                else:
-                    body, ctype = build(db).encode(), "text/html; charset=utf-8"
-            finally:
-                db.close()
-            self.send_response(200)
-            self.send_header("Content-Type", ctype)
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
-
-        def log_message(self, *a):
-            pass
-    srv = HTTPServer((host, port), H)
-    url = f"http://127.0.0.1:{port}/"
-    print(f"report for profile {cfg.profile}: {url}")
-    if host in ("0.0.0.0", "::"):
-        print(f"listening on all interfaces at port {port}; use your VM's port-forwarding/tunnel or public IP to access it remotely")
-    else:
-        print(f"listening on {host}:{port}")
-    print("(Ctrl+C to stop; refresh the page after new runs)")
-    if open_browser:
-        webbrowser.open(url)
-    try:
-        srv.serve_forever()
-    except KeyboardInterrupt:
-        pass
