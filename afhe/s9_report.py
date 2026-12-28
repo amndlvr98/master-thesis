@@ -143,7 +143,8 @@ class Report:
             b = (' style="' + ";".join(st) + '"') if st else ""
             if self.semantic_html:
                 meta = {k: c[k] for k in ("t", "sub", "bar", "tone", "div", "best") if k in c}
-                a += f' data-cell-value="{esc(str(c.get("t", "")))}" data-cell-meta="{esc(json.dumps(meta, ensure_ascii=False, separators=(",", ":")))}"'
+                a += (f' data-column="{esc(str(column or ""))}" data-row="{esc(str(row or ""))}"'
+                      f' data-cell-value="{esc(str(c.get("t", "")))}" data-cell-meta="{esc(json.dumps(meta, ensure_ascii=False, separators=(",", ":")))}"')
             return f"<td{a}{b}>{content}</td>"
         else:
             display = html.unescape(str(c))
