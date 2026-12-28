@@ -87,7 +87,8 @@ def models(db, cfg, sets):
     _, fold_full = S.fit(c2, data, "cpu", 3, db=db, key="fold-uninterrupted",
                          epochs=2, validate=False)
     assert len(fold_part["history"]) == 1 and len(fold_resumed["history"]) == 2, "fixed-schedule fold checkpoint did not resume"
-    assert fold_resumed["history"] == fold_full["history"], "resumed fold diverged from uninterrupted training"
+    comparable = lambda history: [{k: v for k, v in row.items() if k != "sec"} for row in history]
+    assert comparable(fold_resumed["history"]) == comparable(fold_full["history"]), "resumed fold diverged from uninterrupted training"
     db.run("DELETE FROM ckpt")
     db.commit()
     assert db.scalar("SELECT COUNT(*) FROM ckpt") == 0
