@@ -354,8 +354,22 @@ class Report:
         if not d:
             return "".join(out) + "<p>Run <code>python -m afhe prepare</code>.</p>"
         f = d["final"]
-        out.append(f'<p>{f["users"]:,} users, {f["items"]:,} items, {f["interactions"]:,} interactions ({f["avg_per_user"]} per user, {f["avg_per_item"]} per item, density {f["density_pct"]}%). '
-                   f'Raw sample before the k-core: {d["sampled"]["users"]:,} users, {d["sampled"]["interactions"]:,} interactions; after the k-core {d["after_kcore"]["users"]:,} users.</p>')
+        # Older completed data stages stored only the counts. Derive the
+        # descriptive statistics so reports remain readable without rerunning
+        # the expensive raw-data preparation stage.
+        users, items, interactions = (int(f.get(k, 0) or 0) for k in ("users", "items", "interactions"))
+        avg_user = f.get("avg_per_user")
+        if avg_user is None:
+            avg_user = round(interactions / users, 2) if users else 0
+        avg_item = f.get("avg_per_item")
+        if avg_item is None:
+            avg_item = round(interactions / items, 2) if items else 0
+        density = f.get("density_pct")
+        if density is None:
+            density = round(100 * interactions / (users * items), 4) if users and items else 0
+        sampled, after = d.get("sampled", {}), d.get("after_kcore", {})
+        out.append(f'<p>{users:,} users, {items:,} items, {interactions:,} interactions ({avg_user} per user, {avg_item} per item, density {density}%). '
+                   f'Raw sample before the k-core: {sampled.get("users", 0):,} users, {sampled.get("interactions", 0):,} interactions; after the k-core {after.get("users", 0):,} users.</p>')
         if p:
             sg = p["segments"]
             mi, mt = max(v["item_pct"] for v in sg.values()) or 1, max(v["test_pct"] for v in sg.values()) or 1
