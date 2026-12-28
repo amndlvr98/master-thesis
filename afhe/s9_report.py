@@ -851,40 +851,61 @@ class Report:
                     return f"{nearest:.1f}"
                 return f"{value:.1f}"
 
-            for child in list(root)[2:]:
-                root.remove(child)
-                tag = child.tag.rsplit("}", 1)[-1]
-                is_text = tag in ("text", "tspan")
-                layer_name = "labels" if is_text else "geometry"
-                x = coordinate(child, ("x", "cx", "x1"))
-                y = coordinate(child, ("y", "cy", "y1"))
-                if tag == "polyline" and child.get("points"):
-                    try:
-                        first = child.get("points").strip().split()[0].split(",")
-                        x, y = float(first[0]), float(first[1])
-                    except (ValueError, IndexError):
-                        pass
-                row_key = aligned_key(buckets[layer_name], y, 18.0)
-                row_bucket = buckets[layer_name].setdefault(row_key, {})
-                col_key = aligned_key(row_bucket, x, 30.0)
-                child.set("data-svg-element", {
-                    "line": "line-or-interval", "rect": "bar-or-segment",
-                    "circle": "point-or-estimate", "polyline": "series-line",
-                    "text": "chart-label", "tspan": "chart-label-fragment"
-                }.get(tag, tag))
-                if is_text:
-                    value = "".join(child.itertext()).strip()
-                    child.set("data-value", value)
-                    child.set("data-label-role", "displayed-text")
-                else:
-                    child.set("data-geometry", json.dumps(
-                        {k: v for k, v in child.attrib.items() if not k.startswith("data-")},
-                        ensure_ascii=False, separators=(",", ":")))
-                if x is not None:
-                    child.set("data-svg-x", f"{x:g}")
-                if y is not None:
-                    child.set("data-svg-y", f"{y:g}")
-                row_bucket.setdefault(col_key, []).append(child)
+            def split_group(node):
+                """Duplicate structural <g> wrappers so nested labels and marks enter separate layers."""
+                tag = node.tag.rsplit("}", 1)[-1]
+                if tag in ("text", "tspan"):
+                    return None, node
+                if tag != "g":
+                    return node, None
+                geometry = ET.Element(node.tag, dict(node.attrib))
+                labels = ET.Element(node.tag, dict(node.attrib))
+                geometry.text = labels.text = node.text
+                geometry.tail = labels.tail = node.tail
+                for nested in list(node):
+                    geom_child, label_child = split_group(nested)
+                    if geom_child is not None:
+                        geometry.append(geom_child)
+                    if label_child is not None:
+                        labels.append(label_child)
+                return (geometry if len(geometry) else None,
+                        labels if len(labels) else None)
+
+            for original in list(root)[2:]:
+                root.remove(original)
+                geometry_child, labels_child = split_group(original)
+                for layer_name, child in (("geometry", geometry_child), ("labels", labels_child)):
+                    if child is None:
+                        continue
+                    tag = child.tag.rsplit("}", 1)[-1]
+                    x = coordinate(child, ("x", "cx", "x1"))
+                    y = coordinate(child, ("y", "cy", "y1"))
+                    if tag == "polyline" and child.get("points"):
+                        try:
+                            first = child.get("points").strip().split()[0].split(",")
+                            x, y = float(first[0]), float(first[1])
+                        except (ValueError, IndexError):
+                            pass
+                    row_key = aligned_key(buckets[layer_name], y, 18.0)
+                    row_bucket = buckets[layer_name].setdefault(row_key, {})
+                    col_key = aligned_key(row_bucket, x, 30.0)
+                    child.set("data-svg-element", {
+                        "line": "line-or-interval", "rect": "bar-or-segment",
+                        "circle": "point-or-estimate", "polyline": "series-line",
+                        "text": "chart-label", "tspan": "chart-label-fragment"
+                    }.get(tag, tag))
+                    if tag in ("text", "tspan"):
+                        child.set("data-value", "".join(child.itertext()).strip())
+                        child.set("data-label-role", "displayed-text")
+                    else:
+                        child.set("data-geometry", json.dumps(
+                            {k: v for k, v in child.attrib.items() if not k.startswith("data-")},
+                            ensure_ascii=False, separators=(",", ":")))
+                    if x is not None:
+                        child.set("data-svg-x", f"{x:g}")
+                    if y is not None:
+                        child.set("data-svg-y", f"{y:g}")
+                    row_bucket.setdefault(col_key, []).append(child)
 
             for layer_name, layer in layers.items():
                 for row_index, (row_key, columns) in enumerate(sorted(
@@ -916,11 +937,12 @@ class Report:
             for node in layers["labels"].iter():
                 if node is layers["labels"] or node.tag.rsplit("}", 1)[-1] not in ("text", "tspan"):
                     continue
-                try:
-                    lx = float(node.get("data-svg-x", "nan"))
-                    ly = float(node.get("data-svg-y", "nan"))
-                except (TypeError, ValueError):
+                lx = coordinate(node, ("x", "cx", "x1"))
+                ly = coordinate(node, ("y", "cy", "y1"))
+                if lx is None or ly is None:
                     continue
+                node.set("data-svg-x", f"{lx:g}")
+                node.set("data-svg-y", f"{ly:g}")
                 text_value = node.get("data-value") or "".join(node.itertext()).strip()
                 if text_value:
                     label_nodes.append((lx, ly, text_value, node.get("data-label-role", "displayed-text")))
