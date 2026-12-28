@@ -968,7 +968,10 @@ class Report:
                                 if value and value != label:
                                     counts[value] = counts.get(value, 0) + 1
                             if counts:
-                                resolved = max(counts.items(), key=lambda item: item[1])[0]
+                                if len(counts) > 1:
+                                    resolved = "multiple rows" if attr == "data-row-label" else "multiple columns"
+                                else:
+                                    resolved = next(iter(counts))
                                 if attr == "data-row-label":
                                     row_label = resolved
                                 else:
@@ -1077,7 +1080,6 @@ class Report:
                                "arrays and rendered table rows may be shortened to keep this export "
                                "within the configured byte limit.")
         source = data.get("source_data", {})
-        priority = ["logs_last_1000", "epochs", "gate", "metrics", "frontier", "strata", "runs"]
 
         def cell_text(cell):
             if isinstance(cell, dict):
