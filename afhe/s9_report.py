@@ -86,9 +86,10 @@ def legend(items):
 
 
 class Report:
-    def __init__(self, db, compact=False):
+    def __init__(self, db, compact=False, semantic_html=False):
         self.db, self.tables = db, []
         self.compact = compact
+        self.semantic_html = semantic_html
         r = db.stage_get("protocol"), db.stage_get("embed")
         self.data_id = None
         if all(r):
@@ -111,8 +112,10 @@ class Report:
             else:
                 body += "<tr>" + "".join(self._cell(c) for c in r) + "</tr>"
         classes = " ".join(x for x in ("text" if text else "", cls) if x)
-        head = "".join(f"<th>{esc(h)}</th>" for h in headers)
-        return f'<div class="wrap"><table{(" class=" + chr(34) + classes + chr(34)) if classes else ""}><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table></div>'
+        head = "".join(f'<th{" scope=col" if self.semantic_html else ""}>{esc(h)}</th>' for h in headers)
+        caption = f'<caption class="sr-only">{esc(title)}</caption>' if self.semantic_html else ""
+        semantic = f' data-report-table="{esc(title)}" aria-label="{esc(title)}"' if self.semantic_html else ""
+        return f'<div class="wrap"><table{(" class=" + chr(34) + classes + chr(34)) if classes else ""}{semantic}>{caption}<thead><tr>{head}</tr></thead><tbody>{body}</tbody></table></div>'
 
     @staticmethod
     def _cell(c):
@@ -746,8 +749,13 @@ class Report:
             ai_section = ('<section id="ai-readable-data"><h2>AI-readable data</h2><p class="sub">Structured tables and source analysis values are embedded as JSON in the application/json element with id <code>afhe-report-data</code>.</p>'
                           '<details><summary>Show machine-readable data</summary><pre>' + ai_pretty + '</pre></details></section>')
             ai_script = f'<script type="application/json" id="afhe-report-data">{ai_json}</script>'
+        if self.semantic_html:
+            parts = [re.sub(r'(<svg\b[^>]*aria-label="([^"]*)"[^>]*>)',
+                            lambda m: m.group(1) + f'<title>{esc(html.unescape(m.group(2)))}</title><desc>Chart showing {esc(html.unescape(m.group(2)))}. Read plotted labels and values together with the surrounding section context.</desc>',
+                            p) for p in parts]
         css = re.sub(r"\s+", " ", CSS).strip() if self.compact else CSS
-        return (f'<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>AFHE-Rec results</title><meta name="description" content="AFHE-Rec experiment report with tables and charts."><style>{css}</style></head>'
+        semantic_meta = '<meta name="report-dom-semantics" content="Tables include captions and scoped column headers; SVG charts include titles and descriptions; no additional experiment data is embedded.">' if self.semantic_html else ""
+        return (f'<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>AFHE-Rec results</title><meta name="description" content="AFHE-Rec experiment report with tables and charts.">{semantic_meta}<style>{css}</style></head>'
                 f'<body><nav class="rail" aria-label="Sections"><b>AFHE-Rec</b><small>{esc(self.cfg.get("profile", ""))}</small>{nav}<div class="stages">{stages}</div></nav><main>{"".join(parts)}{ai_section}</main>'
                 f'{ai_script}</body></html>')
 
@@ -789,8 +797,8 @@ class Report:
         return result
 
 
-def build(db, compact=False, include_ai=False):
-    return Report(db, compact=compact).page(include_ai=include_ai)
+def build(db, compact=False, include_ai=False, semantic_html=False):
+    return Report(db, compact=compact, semantic_html=semantic_html).page(include_ai=include_ai)
 
 
 def serve(cfg, host, port, open_browser):
