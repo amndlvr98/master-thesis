@@ -302,8 +302,8 @@ def fit(cfg, data, dev, seed, log=None, desc="", db=None, key=None, epochs=None,
                 bad += 1
                 improved = False
         else:
-            # Fixed-schedule folds keep the final epoch in-place. Monitoring
-            # metrics must not trigger a full model snapshot or checkpoint copy.
+            # Fixed-schedule folds keep the final epoch in-place. Do not retain
+            # an extra best-state copy; the resume checkpoint is saved separately.
             best = {**v, "state": None}
             info["best_epoch"] = ep
             improved = False
