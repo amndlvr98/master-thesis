@@ -167,3 +167,8 @@ def test_report_semantics_and_markdown_limit():
     markdown = rep.markdown(max_bytes=8192)
     assert len(markdown.encode("utf-8")) <= 8192
     assert "| Key | Value |" in markdown and "AI-readable source data" in markdown
+
+    rep.tables = [("Oversized single row", ["Value"], [["x" * 20000]])]
+    bounded = rep.markdown(max_bytes=4096)
+    assert len(bounded.encode("utf-8")) <= 4096
+    assert "remaining_records" in bounded
