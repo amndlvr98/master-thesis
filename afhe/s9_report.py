@@ -108,22 +108,27 @@ class Report:
         {"t": text, "sub": small second line, "bar": 0..1 bar, "tone": "s" for a neutral bar, "div": -1..1 diverging bar, "best": bold}."""
         self.tables.append((title, headers, rows))
         body = ""
-        for r in rows:
+        for ri, r in enumerate(rows):
             if isinstance(r, tuple) and r[0] == "group":
-                body += f'<tr class="group"><td colspan="{len(headers)}">{esc(r[1])}</td></tr>'
+                body += f'<tr class="group" data-row-type="group" data-row-label="{esc(r[1])}"><td colspan="{len(headers)}">{esc(r[1])}</td></tr>'
             else:
-                body += "<tr>" + "".join(self._cell(c) for c in r) + "</tr>"
+                row_label = str(r[0].get("t", "") if isinstance(r[0], dict) else r[0])
+                row_attr = f' data-row-index="{ri}" data-row-key="{esc(row_label)}"' if self.semantic_html else ""
+                cells = "".join(self._cell(c, headers[ci], row_label) for ci, c in enumerate(r))
+                body += f"<tr{row_attr}>" + cells + "</tr>"
         classes = " ".join(x for x in ("text" if text else "", cls) if x)
-        head = "".join(f'<th{" scope=col" if self.semantic_html else ""}>{esc(h)}</th>' for h in headers)
-        caption = f'<caption class="sr-only">{esc(title)}</caption>' if self.semantic_html else ""
-        semantic = f' data-report-table="{esc(title)}" aria-label="{esc(title)}"' if self.semantic_html else ""
+        head = "".join(f'<th{" scope=col" if self.semantic_html else ""}{" data-column-index=" + chr(34) + str(i) + chr(34) + " data-column-key=" + chr(34) + esc(h) + chr(34) if self.semantic_html else ""}>{esc(h)}</th>' for i, h in enumerate(headers))
+        caption = f'<caption class="sr-only">{esc(title)}. Each row is an observation; each column describes the named field.</caption>' if self.semantic_html else ""
+        semantic = f' data-report-table="{esc(title)}" data-row-count="{len(rows)}" data-column-count="{len(headers)}" aria-label="{esc(title)}"' if self.semantic_html else ""
         return f'<div class="wrap"><table{(" class=" + chr(34) + classes + chr(34)) if classes else ""}{semantic}>{caption}<thead><tr>{head}</tr></thead><tbody>{body}</tbody></table></div>'
 
-    @staticmethod
-    def _cell(c):
+    def _cell(self, c, column=None, row=None):
         if isinstance(c, H):
-            return f"<td>{c}</td>"
-        if isinstance(c, dict):
+            display = re.sub(r"<[^>]+>", "", str(c))
+            content = str(c)
+        elif isinstance(c, dict):
+            display = str(c.get("t", ""))
+            content = esc(display) + ("<small>" + esc(c["sub"]) + "</small>" if c.get("sub") else "")
             cls, st = [], []
             if c.get("bar") is not None:
                 cls.append("bar")
@@ -136,9 +141,15 @@ class Report:
                 cls.append("best")
             a = (' class="' + " ".join(cls) + '"') if cls else ""
             b = (' style="' + ";".join(st) + '"') if st else ""
-            sub = "<small>" + esc(c["sub"]) + "</small>" if c.get("sub") else ""
-            return f"<td{a}{b}>{esc(c['t'])}{sub}</td>"
-        return f"<td>{esc(html.unescape(str(c)))}</td>"
+            if self.semantic_html:
+                meta = {k: c[k] for k in ("t", "sub", "bar", "tone", "div", "best") if k in c}
+                a += f' data-cell-value="{esc(str(c.get("t", "")))}" data-cell-meta="{esc(json.dumps(meta, ensure_ascii=False, separators=(",", ":")))}"'
+            return f"<td{a}{b}>{content}</td>"
+        else:
+            display = html.unescape(str(c))
+            content = esc(display)
+        semantic = f' data-column="{esc(str(column or ""))}" data-row="{esc(str(row or ""))}" data-value="{esc(display)}"' if self.semantic_html else ""
+        return f"<td{semantic}>{content}</td>"
 
     def variants(self, present):
         order = list(self.cfg.get("train", {}).get("variants", []))
@@ -751,28 +762,44 @@ class Report:
             title = ET.Element("title")
             title.text = label
             desc = ET.Element("desc")
-            desc.text = ("Structured chart: geometry contains plotted marks and reference lines; "
-                         "labels contains the text labels and displayed values. Interpret each mark "
-                         "using its nearby label and the enclosing report section.")
+            desc.text = ("Semantic chart tree. Text nodes expose displayed labels and numeric values in data-value; "
+                         "shape nodes expose their SVG geometry attributes. Use each chart item's label and "
+                         "the enclosing HTML section/table context to interpret the plotted value.")
             root.insert(0, title)
             root.insert(1, desc)
             geometry = ET.Element("g", {"role": "group", "data-svg-layer": "geometry",
                                         "aria-label": "Plotted marks and reference lines"})
             labels = ET.Element("g", {"role": "group", "data-svg-layer": "labels",
-                                      "aria-label": "Axis, series, category and value labels"})
+                                      "aria-label": "Axis, series, category and displayed value labels"})
             children = list(root)
             for child in children[2:]:
                 root.remove(child)
                 tag = child.tag.rsplit("}", 1)[-1]
                 if tag == "text":
+                    value = "".join(child.itertext()).strip()
                     child.set("data-svg-element", "chart-label")
+                    child.set("data-value", value)
+                    child.set("data-label-role", "displayed-value-or-category")
                     labels.append(child)
                 else:
                     child.set("data-svg-element", {
                         "line": "reference-or-value-line", "rect": "bar-or-segment",
                         "circle": "point-estimate", "polyline": "series-line"
                     }.get(tag, tag))
+                    child.set("data-geometry", json.dumps({k: v for k, v in child.attrib.items()
+                                                          if k not in ("data-svg-element", "data-geometry")},
+                                                         ensure_ascii=False, separators=(",", ":")))
                     geometry.append(child)
+            metadata = ET.Element("metadata", {"data-chart-metadata": "true"})
+            metadata.text = json.dumps({
+                "chart": label,
+                "displayed_text": ["".join(node.itertext()).strip() for node in labels.iter("text")],
+                "geometry": [{"element": node.tag.rsplit("}", 1)[-1],
+                              "attributes": {k: v for k, v in node.attrib.items()
+                                             if not k.startswith("data-")}}
+                             for node in geometry]
+            }, ensure_ascii=False, separators=(",", ":"))
+            root.insert(2, metadata)
             if len(geometry):
                 root.append(geometry)
             if len(labels):
@@ -804,8 +831,8 @@ class Report:
             parts = [self._semantic_svg_markup(p) for p in parts]
         css = re.sub(r"\s+", " ", CSS).strip() if self.compact else CSS
         semantic_meta = '<meta name="report-dom-semantics" content="Tables include captions and scoped column headers; SVG charts include titles and descriptions; no additional experiment data is embedded.">' if self.semantic_html else ""
-        return (f'<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>AFHE-Rec results</title><meta name="description" content="AFHE-Rec experiment report with tables and charts.">{semantic_meta}<style>{css}</style></head>'
-                f'<body><nav class="rail" aria-label="Sections"><b>AFHE-Rec</b><small>{esc(self.cfg.get("profile", ""))}</small>{nav}<div class="stages">{stages}</div></nav><main>{"".join(parts)}{ai_section}</main>'
+        return (f'<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>AFHE-Rec results</title><meta name="description" content="AFHE-Rec experiment report with semantically labelled sections, tables, rows, columns and chart values.">{semantic_meta}<style>{css}</style></head>'
+                f'<body><nav class="rail" aria-label="Report section navigation" data-report-navigation="true"><b>AFHE-Rec</b><small>{esc(self.cfg.get("profile", ""))}</small>{nav}<div class="stages">{stages}</div></nav><main id="afhe-report" data-report-root="AFHE-Rec" data-profile="{esc(str(self.cfg.get("profile", "")))}" data-data-id="{esc(str(self.data_id or ""))}" aria-label="AFHE-Rec experiment report">{"".join(parts)}{ai_section}</main>'
                 f'{ai_script}</body></html>')
 
     def markdown(self, max_bytes=5 * 1024 * 1024):
