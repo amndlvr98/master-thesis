@@ -189,9 +189,23 @@ def _params(model):
     return {k: v.detach().cpu().clone() for k, v in model.state_dict().items() if k in names}
 
 
-def _save_ckpt(db, key, ep, model, opt, best, bad, info, spent):
+def _save_ckpt(db, key, ep, model, opt, best, bad, info, spent, rng, neg):
+    """Persist a complete epoch boundary, including optimizer and RNG state.
+
+    Restoring RNG state is essential: otherwise a resumed epoch sequence silently
+    changes its shuffles, negative samples, and stochastic model operations.
+    """
+    state = {
+        "version": 2, "model": _params(model), "opt": opt.state_dict(),
+        "best": best, "bad": bad, "hist": info["history"],
+        "best_epoch": info["best_epoch"], "ep": ep, "spent": spent,
+        "numpy_rng": rng.bit_generator.state,
+        "negative_rng": neg.rng.bit_generator.state,
+        "torch_rng": torch.get_rng_state(),
+        "cuda_rng": torch.cuda.get_rng_state_all() if torch.cuda.is_available() else None,
+    }
     buf = io.BytesIO()
-    torch.save({"model": _params(model), "opt": opt.state_dict(), "best": best, "bad": bad, "hist": info["history"], "best_epoch": info["best_epoch"], "ep": ep, "spent": spent}, buf)
+    torch.save(state, buf)
     db.run("INSERT OR REPLACE INTO ckpt(key, epoch, data) VALUES (?,?,?)", (key, ep, buf.getvalue()))
     db.commit()
 
@@ -214,19 +228,24 @@ def fit(cfg, data, dev, seed, log=None, desc="", db=None, key=None, epochs=None,
     best, bad, start, spent = {"warm": -1.0, "cold": 0.0, "state": None}, 0, 1, 0.0
     full = t.loss == "full" or getattr(model, "staged", False)        # experts of the staged scheme always use the full softmax
     not_train = torch.from_numpy(data.p.counts[1:] == 0).to(dev)[None, :]   # full softmax runs over TRAINING items only (no held-out item identity leaks)
-    # Fixed-schedule fold experts do not select/restore a best epoch. Avoid
-    # serializing a second CPU copy of the full model every epoch; this is
-    # especially important when several fold workers share a memory-limited VM.
-    resume_ckpt = bool(validate and db is not None and key)
-    if db is not None and key and not validate:
-        db.run("DELETE FROM ckpt WHERE key=?", (key,))
-        db.commit()
+    # Both validation-selected runs and fixed-schedule fold experts resume from
+    # epoch boundaries. Fold checkpoints are not "best model" snapshots: they
+    # preserve the current model/optimizer so the exact remaining schedule runs.
+    resume_ckpt = bool(db is not None and key)
     ck = db.one("SELECT data FROM ckpt WHERE key=?", (key,)) if resume_ckpt else None
     if ck is not None:
         s = torch.load(io.BytesIO(ck["data"]), map_location=dev)
         model.load_state_dict(s["model"], strict=False)
         opt.load_state_dict(s["opt"])
         best, bad, info["history"], info["best_epoch"], start, spent = s["best"], s["bad"], s["hist"], s["best_epoch"], s["ep"] + 1, s["spent"]
+        # Older checkpoints remain readable; new checkpoints resume the random
+        # streams as well as weights and optimizer moments.
+        if "numpy_rng" in s:
+            rng.bit_generator.state = s["numpy_rng"]
+            neg.rng.bit_generator.state = s["negative_rng"]
+            torch.set_rng_state(s["torch_rng"].cpu())
+            if s.get("cuda_rng") is not None and torch.cuda.is_available():
+                torch.cuda.set_rng_state_all(s["cuda_rng"])
         if log:
             log.info(f"continuing from the epoch-{s['ep']} checkpoint")
     epoch_pb = bar(total=E, desc=f"{desc} epochs", unit="epoch", leave=True, position=0, level="epoch")
@@ -314,7 +333,8 @@ def fit(cfg, data, dev, seed, log=None, desc="", db=None, key=None, epochs=None,
                      f"{nb} batches, {rate:.2f} batch/s | {epoch_sec:.1f}s | {status} | "
                      f"elapsed {fmt_time(el)}, ETA {fmt_time(eta)}")
         if resume_ckpt:
-            _save_ckpt(db, key, ep, model, opt, best, bad, info, spent + time.time() - t0)
+            _save_ckpt(db, key, ep, model, opt, best, bad, info,
+                       spent + time.time() - t0, rng, neg)
         epoch_pb.update(1)
     epoch_pb.close()
     if best["state"] is not None:
