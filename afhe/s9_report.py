@@ -1032,9 +1032,12 @@ class Report:
             # Ensure even chart title/description and structural wrappers carry
             # explicit chart-level context; specific row/column labels stay intact.
             for node in root.iter():
-                node.setdefault("data-row-label", "all chart rows")
-                node.setdefault("data-column-label", "all chart columns")
-                node.setdefault("data-svg-element", node.tag.rsplit("}", 1)[-1])
+                if node.get("data-row-label") is None:
+                    node.set("data-row-label", "all chart rows")
+                if node.get("data-column-label") is None:
+                    node.set("data-column-label", "all chart columns")
+                if node.get("data-svg-element") is None:
+                    node.set("data-svg-element", node.tag.rsplit("}", 1)[-1])
             return ET.tostring(root, encoding="unicode", short_empty_elements=True)
         return re.sub(r"<svg\b[^>]*>.*?</svg>", enrich, fragment, flags=re.S)
 
