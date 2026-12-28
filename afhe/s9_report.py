@@ -884,7 +884,7 @@ class Report:
             root.append(layers["geometry"])
             root.append(layers["labels"])
             return ET.tostring(root, encoding="unicode", short_empty_elements=True)
-        return re.sub(r"<svg\\b[^>]*>.*?</svg>", enrich, fragment, flags=re.S)
+        return re.sub(r"<svg\b[^>]*>.*?</svg>", enrich, fragment, flags=re.S)
 
     # ------------------------------------------------------------------ page
     def page(self, include_ai=False):
