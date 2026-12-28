@@ -143,7 +143,7 @@ def cmd_report(args, cfg):
             open(args.markdown, "w", encoding="utf-8").write(rep.markdown())
             print(f"wrote {args.markdown}")
         return db.close()
-    s9_report.serve(cfg, args.host or cfg.report.host or '0.0.0.0', args.port or cfg.report.port, not args.no_open)
+    s9_report.serve(cfg, args.host or '0.0.0.0', args.port or cfg.report.port, not args.no_open)
 
 
 def cmd_doctor(args):
