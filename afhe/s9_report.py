@@ -192,17 +192,22 @@ class Report:
 
     @staticmethod
     def stacked(rows):
-        """rows: (label, [g_L, g_M, g_G]) -> horizontal stacked bars."""
-        cols, W, L, H = ("#1F6FB5", "#C4571A", "#5C6B7A"), 560, 130, 26
+        """Horizontal stacked bars with explicit row, branch-column and numeric-value semantics."""
+        cols = (("#1F6FB5", "semantic (L)"), ("#C4571A", "sequential (M)"), ("#5C6B7A", "collaborative (G)"))
+        W, L, H = 560, 130, 26
         out = [f'<svg viewBox="0 0 {W + 150} {H * len(rows) + 6}" role="img" aria-label="Gate weights">']
         for i, (label, g) in enumerate(rows):
             x, y = L, 3 + H * i
-            out.append(f'<text x="0" y="{y + 16}">{esc(label)}</text>')
-            for v, c in zip(g, cols):
-                w = (v or 0) * (W - L)
-                out.append(f'<rect x="{x:.1f}" y="{y + 3}" width="{w:.1f}" height="{H - 8}" fill="{c}"/>')
-                x += w
-            out.append(f'<text class="m" x="{W + 8}" y="{y + 16}">{" ".join(f"{(v or 0):.2f}" for v in g)}</text>')
+            row_label = esc(str(label))
+            out.append(f'<g role="group" data-svg-row-index="{i}" data-svg-row-label="{row_label}" aria-label="Gate segment {row_label}">')
+            out.append(f'<text x="0" y="{y + 16}" data-label-role="row" data-row-label="{row_label}" data-column-label="Gate segment">{row_label}</text>')
+            for j, (v, (color, column_label)) in enumerate(zip(g, cols)):
+                value = float(v or 0)
+                width = value * (W - L)
+                out.append(f'<rect x="{x:.1f}" y="{y + 3}" width="{width:.1f}" height="{H - 8}" fill="{color}" data-svg-column-index="{j}" data-column-label="{esc(column_label)}" data-row-label="{row_label}" data-value="{value:.8f}" data-value-format="decimal"/>')
+                x += width
+            out.append(f'<text class="m" x="{W + 8}" y="{y + 16}" data-label-role="row-values" data-row-label="{row_label}" data-column-label="L M G values" data-value="{esc(" ".join(f"{(v or 0):.2f}" for v in g))}">{" ".join(f"{(v or 0):.2f}" for v in g)}</text>')
+            out.append("</g>")
         return "".join(out) + "</svg>"
 
     @staticmethod
