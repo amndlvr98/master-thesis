@@ -116,3 +116,54 @@ def test_gate_never_weights_an_unavailable_expert():
     cold = torch.from_numpy(counts[1:] == 0)
     assert cold.any() and (g[:, cold, 2] == 0).all()                        # expert index 2 = collaborative
     assert torch.allclose(g.sum(-1), torch.ones(B, n_items), atol=1e-5)      # renormalised over the available experts
+
+
+
+def test_report_semantics_and_markdown_limit():
+    """Every report table/SVG node has useful context; Markdown remains under its byte cap."""
+    import xml.etree.ElementTree as ET
+    from afhe.s9_report import H, Report
+
+    class FakeDb:
+        path = ":memory:"
+        def stage_get(self, _name):
+            return None
+        def scalar(self, _sql, _args=()):
+            return "{}"
+        def all(self, _sql, _args=()):
+            return []
+
+    rep = Report(FakeDb(), semantic_html=True)
+    table_html = rep.table("Semantic check", ["Model", "Decision", "Score"], [
+        ["g8_no_calibration", H('<span class="pos">supported</span>'), {"t": "0.8123", "best": True}],
+        ("group", "Ablations"),
+        ["baseline", "reference", "0.8000"],
+    ])
+    table_root = ET.fromstring(table_html)
+    cells = table_root.findall(".//td")
+    assert len(cells) == 7
+    assert all(cell.get("data-row-index") is not None and cell.get("data-column-index") is not None
+               and cell.get("data-value") is not None for cell in cells)
+    assert cells[1].get("data-cell-meta")
+    assert cells[3].get("data-column-span") == "3"
+
+    svg_samples = [
+        rep.forest([("g8_no_calibration", "comparison", .12, .04, .20, "superior", "p=.01", False)], .03),
+        rep.stacked([("g8_no_calibration", (.2, .3, .5))]),
+        rep.lines({"model-A": [(1, .2), (2, .3)]}, "epoch", "NDCG@10"),
+        rep.leaderboard(["g8_no_calibration"], {("g8_no_calibration", "all", "ndcg@10"): (.2, .01, 2)}, [("all", "All targets")]),
+        rep.profile({"model-A": [.2, .3]}, ["head", "tail"]),
+        rep.ablation_forest({("g8_no_calibration", "baseline"): {"all": {"estimate": .1, "ci_lo": .04, "ci_hi": .16}}}),
+    ]
+    for raw_svg in svg_samples:
+        svg_root = ET.fromstring(rep._semantic_svg_markup(raw_svg))
+        assert all(node.get("data-row-label") and node.get("data-column-label") for node in svg_root.iter())
+    gate_root = ET.fromstring(rep._semantic_svg_markup(svg_samples[1]))
+    gate_bar = next(node for node in gate_root.iter("rect") if node.get("data-row-label") == "g8_no_calibration")
+    assert gate_bar.get("data-column-label") == "semantic (L)"
+    assert gate_bar.get("data-value") == "0.20000000"
+
+    rep.tables = [("Large table", ["Key", "Value"], [[f"row-{i}", "x" * 500] for i in range(80)])]
+    markdown = rep.markdown(max_bytes=8192)
+    assert len(markdown.encode("utf-8")) <= 8192
+    assert "| Key | Value |" in markdown and "AI-readable source data" in markdown
