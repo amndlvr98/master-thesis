@@ -38,6 +38,7 @@ svg{display:block;max-width:100%;height:auto}svg.line{max-width:640px}svg text{f
 pre{background:#fff;border:1px solid var(--line);padding:.8rem;overflow:auto;font-size:.8rem;line-height:1.4;max-height:26rem}
 details{margin:.4rem 0}summary{cursor:pointer;color:var(--slate)}.legend span{margin-right:1.2rem;white-space:nowrap}
 .legend i{display:inline-block;width:.8rem;height:.8rem;margin-right:.3rem;vertical-align:-.1rem}
+.sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
 @media(max-width:60rem){body{display:block}.rail{position:static;height:auto;border:0;border-bottom:1px solid var(--line)}.rail a{display:inline-block;margin-right:.9rem}}
 @media print{body{display:block;background:#fff}.rail{display:none}h2{break-after:avoid}table,svg{break-inside:avoid}}
 """
