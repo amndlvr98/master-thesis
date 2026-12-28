@@ -86,8 +86,9 @@ def legend(items):
 
 
 class Report:
-    def __init__(self, db):
+    def __init__(self, db, compact=False):
         self.db, self.tables = db, []
+        self.compact = compact
         r = db.stage_get("protocol"), db.stage_get("embed")
         self.data_id = None
         if all(r):
@@ -653,7 +654,8 @@ class Report:
                    "cfg = C.load(profile='cpu'); db = Db(db_path(cfg)); data = load_data(db, cfg)\nrun_id = db.scalar(\"SELECT id FROM runs WHERE variant='afhe_acc' AND kind='final' ORDER BY seed LIMIT 1\")\nmodel, run_cfg = restore(db, run_id, data)</pre></details>")
         return "".join(out)
 
-    def logs(self, n=200):
+    def logs(self, n=None):
+        n = n if n is not None else (50 if self.compact else 200)
         rows = self.q("SELECT ts, stage, level, msg FROM log ORDER BY id DESC LIMIT ?", (n,))[::-1]
         body = "\n".join(f'{r["ts"]}  [{r["stage"]}] {"" if r["level"] == "INFO" else r["level"] + ": "}{r["msg"]}' for r in rows)
         total = self.db.scalar("SELECT COUNT(*) FROM log")
@@ -702,7 +704,7 @@ class Report:
             "strata": ("SELECT model, kind, key, metric, value, n FROM strata WHERE data_id=? ORDER BY model, kind, key, metric", (self.data_id,)),
             "best_hyperparameters": ("SELECT variant, hp, objective, trials FROM best_hp WHERE data_id=? ORDER BY variant", (self.data_id,)),
             "efficiency": ("SELECT variant, run_id, n_params, train_sec_epoch, ms_per_1000_pairs, ms_per_user_full, gpu_mb, device FROM efficiency ORDER BY variant", ()),
-            "logs_last_1000": ("SELECT ts, stage, level, msg, run_id FROM log ORDER BY id DESC LIMIT 1000", ()),
+            "logs_last_1000": (f"SELECT ts, stage, level, msg, run_id FROM log ORDER BY id DESC LIMIT {100 if self.compact else 1000}", ()),
         }
         source_data = {name: self.q(sql, args) for name, (sql, args) in queries.items()}
         stages = {}
@@ -730,21 +732,26 @@ class Report:
         }
 
     # ------------------------------------------------------------------ page
-    def page(self):
+    def page(self, include_ai=False):
         parts = [self.summary(), self.pipeline(), self.data_section(), self.results(), self.evidence(), self.ablations(), self.operating(), self.gate(), self.training(), self.efficiency(), self.models(), self.logs(), self.config()]
         parts[0] = '<section id="summary">' + parts[0] + "</section>"
         stages = "".join(f'<div><span>{s}</span><span>{(self.db.stage_get(s) or {"status": "-"})["status"]}</span></div>' for s in STAGE_ORDER)
         nav = "".join(f'<a href="#{a}">{b}</a>' for a, b in NAV)
-        ai_data = self.ai_data()
-        ai_json = json.dumps(ai_data, ensure_ascii=False, default=str, separators=(",", ":")).replace("</", "<\\/")
-        ai_pretty = esc(json.dumps(ai_data, ensure_ascii=False, indent=2, default=str))
-        ai_section = ('<section id="ai-readable-data"><h2>AI-readable data</h2><p class="sub">Structured tables and source analysis values are embedded as JSON in the application/json element with id <code>afhe-report-data</code>. This section is included for AI-assisted review and does not change the visual report.</p>'
-                      '<details><summary>Show machine-readable data</summary><pre>' + ai_pretty + '</pre></details></section>')
-        return (f'<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>AFHE-Rec results</title><meta name="description" content="AFHE-Rec experiment report with tables, charts and embedded machine-readable source data for research analysis."><style>{CSS}</style></head>'
+        ai_section = ""
+        ai_script = ""
+        if include_ai:
+            ai_data = self.ai_data()
+            ai_json = json.dumps(ai_data, ensure_ascii=False, default=str, separators=(",", ":")).replace("</", "<\\/")
+            ai_pretty = esc(json.dumps(ai_data, ensure_ascii=False, indent=2, default=str))
+            ai_section = ('<section id="ai-readable-data"><h2>AI-readable data</h2><p class="sub">Structured tables and source analysis values are embedded as JSON in the application/json element with id <code>afhe-report-data</code>.</p>'
+                          '<details><summary>Show machine-readable data</summary><pre>' + ai_pretty + '</pre></details></section>')
+            ai_script = f'<script type="application/json" id="afhe-report-data">{ai_json}</script>'
+        css = re.sub(r"\\s+", " ", CSS).strip() if self.compact else CSS
+        return (f'<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>AFHE-Rec results</title><meta name="description" content="AFHE-Rec experiment report with tables and charts."><style>{css}</style></head>'
                 f'<body><nav class="rail" aria-label="Sections"><b>AFHE-Rec</b><small>{esc(self.cfg.get("profile", ""))}</small>{nav}<div class="stages">{stages}</div></nav><main>{"".join(parts)}{ai_section}</main>'
-                f'<script type="application/json" id="afhe-report-data">{ai_json}</script></body></html>')
+                f'{ai_script}</body></html>')
 
-    def markdown(self):
+    def markdown(self, max_bytes=5 * 1024 * 1024):
         out = []
         for title, headers, rows in self.tables:
             if title in ("Configuration",):
@@ -756,12 +763,34 @@ class Report:
                 else:
                     out.append("| " + " | ".join(re.sub(r"<[^>]+>", "", c["t"] + (" " + c["sub"] if c.get("sub") else "") if isinstance(c, dict) else html.unescape(str(c))) for c in r) + " |")
             out.append("")
-        out.extend(["## AI-readable source data", "", "The following JSON contains the structured report tables and underlying analytical records used by the report. Missing records are not zero.", "", "```json", json.dumps(self.ai_data(), ensure_ascii=False, indent=2, default=str), "```", ""])
-        return "\n".join(out)
+        base = "\\n".join(out) + "\\n"
+        data = self.ai_data()
+        data["description"] = "Structured AFHE-Rec report values. Missing records are not zero; arrays may be shortened to keep this Markdown export within the 5 MB limit."
+        source = data.get("source_data", {})
+        priority = ["logs_last_1000", "epochs", "gate", "metrics", "frontier", "strata", "runs"]
+        def render():
+            payload = json.dumps(data, ensure_ascii=False, indent=2, default=str)
+            return base + "## AI-readable source data\\n\\n" + chr(96) * 3 + "json\\n" + payload + "\\n" + chr(96) * 3 + "\\n"
+        result = render()
+        while len(result.encode("utf-8")) > max_bytes:
+            candidates = [(len(rows), name) for name, rows in source.items() if isinstance(rows, list) and len(rows) > 1]
+            if not candidates:
+                break
+            name = next((name for name in priority if name in source and len(source[name]) > 1), max(candidates)[1])
+            rows = source[name]
+            keep = max(1, len(rows) // 2)
+            removed = len(rows) - keep
+            source[name] = rows[-keep:] if name in ("logs_last_1000", "epochs") else rows[:keep]
+            truncated = data.setdefault("truncated_for_size_limit", {})
+            truncated[name] = truncated.get(name, 0) + removed
+            result = render()
+        if len(result.encode("utf-8")) > max_bytes:
+            raise ValueError("Markdown report tables alone exceed the 5 MB export limit; use --compact or export HTML.")
+        return result
 
 
-def build(db):
-    return Report(db).page()
+def build(db, compact=False, include_ai=False):
+    return Report(db, compact=compact).page(include_ai=include_ai)
 
 
 def serve(cfg, host, port, open_browser):
