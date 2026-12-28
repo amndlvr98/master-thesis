@@ -132,17 +132,23 @@ def cmd_report(args, cfg):
     from . import s9_report
     if not os.path.exists(db_path(cfg)):
         sys.exit(f"no database for profile {cfg.profile} ({os.path.abspath(db_path(cfg))}); run  python -m afhe prepare  first")
-    if args.export or args.markdown:
+    if args.export or args.save_html or args.markdown:
         db = Db(db_path(cfg))
-        rep = s9_report.Report(db)
-        page = rep.page()
-        if args.export:
-            open(args.export, "w", encoding="utf-8").write(page)
-            print(f"wrote {args.export} ({os.path.getsize(args.export) / 1e3:.0f} kB)")
-        if args.markdown:
-            open(args.markdown, "w", encoding="utf-8").write(rep.markdown())
-            print(f"wrote {args.markdown}")
-        return db.close()
+        try:
+            rep = s9_report.Report(db)
+            page = rep.page()
+            html_path = args.export or (os.path.join(os.getcwd(), "report.html") if args.save_html else None)
+            if html_path:
+                with open(html_path, "w", encoding="utf-8") as f:
+                    f.write(page)
+                print(f"wrote HTML report: {os.path.abspath(html_path)} ({os.path.getsize(html_path) / 1e3:.0f} kB)")
+            if args.markdown:
+                with open(args.markdown, "w", encoding="utf-8") as f:
+                    f.write(rep.markdown())
+                print(f"wrote {os.path.abspath(args.markdown)}")
+        finally:
+            db.close()
+        return
     s9_report.serve(cfg, args.host or '0.0.0.0', args.port or cfg.report.port, not args.no_open)
 
 
@@ -190,6 +196,7 @@ def main(argv=None):
     rp.add_argument("--host", help="interface to bind (default: 0.0.0.0 for remote access)")
     rp.add_argument("--no-open", action="store_true", help="do not open the browser")
     rp.add_argument("--export", metavar="FILE", help="write one self-contained HTML file instead of serving")
+    rp.add_argument("--save-html", action="store_true", help="save report.html in the current project directory instead of serving")
     rp.add_argument("--markdown", metavar="FILE", help="write the tables as Markdown (for the thesis) instead of serving")
     faulthandler.enable()  # a native crash prints the Python stack instead of vanishing
     args = ap.parse_args(argv)
