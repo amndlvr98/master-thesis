@@ -1032,7 +1032,7 @@ class Report:
                 value = html.unescape(re.sub(r"<[^>]+>", "", str(cell)))
             else:
                 value = html.unescape(str(cell))
-            return re.sub(r"\\s+", " ", value).replace("|", r"\\|").strip()
+            return re.sub(r"\s+", " ", value).replace("|", r"\|").strip()
 
         def table_rows_json(rows):
             result = []
@@ -1048,15 +1048,15 @@ class Report:
             for title, headers, rows in tables:
                 if title == "Configuration":
                     continue
-                out.append(f"### {title}\\n\\n| " + " | ".join(cell_text(h) for h in headers) +
-                           " |\\n|" + "---|" * len(headers))
+                out.append(f"### {title}\n\n| " + " | ".join(cell_text(h) for h in headers) +
+                           " |\n|" + "---|" * len(headers))
                 for row in rows:
                     if isinstance(row, tuple):
                         out.append(f"| **{cell_text(row[1])}** |" + " |" * (len(headers) - 1))
                     else:
                         out.append("| " + " | ".join(cell_text(cell) for cell in row) + " |")
                 out.append("")
-            return "\\n".join(out) + "\\n"
+            return "\n".join(out) + "\n"
 
         def render():
             data["report_tables"] = [
@@ -1064,8 +1064,8 @@ class Report:
                 for title, headers, rows in tables
             ]
             payload = json.dumps(data, ensure_ascii=False, indent=2, default=str)
-            return (render_base() + "## AI-readable source data\\n\\n" +
-                    chr(96) * 3 + "json\\n" + payload + "\\n" + chr(96) * 3 + "\\n")
+            return (render_base() + "## AI-readable source data\n\n" +
+                    chr(96) * 3 + "json\n" + payload + "\n" + chr(96) * 3 + "\n")
 
         result = render()
         while len(result.encode("utf-8")) > max_bytes:
