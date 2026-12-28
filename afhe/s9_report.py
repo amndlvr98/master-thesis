@@ -790,6 +790,16 @@ class Report:
                 return None
 
             buckets = {name: {} for name in layers}
+
+            def aligned_key(groups, value, tolerance):
+                if value is None:
+                    return "unpositioned"
+                existing = [float(key) for key in groups if key != "unpositioned"]
+                nearest = min(existing, key=lambda item: abs(item - value), default=None)
+                if nearest is not None and abs(nearest - value) <= tolerance:
+                    return f"{nearest:.1f}"
+                return f"{value:.1f}"
+
             for child in list(root)[2:]:
                 root.remove(child)
                 tag = child.tag.rsplit("}", 1)[-1]
@@ -803,8 +813,9 @@ class Report:
                         x, y = float(first[0]), float(first[1])
                     except (ValueError, IndexError):
                         pass
-                row_key = "unpositioned" if y is None else f"{y:.1f}"
-                col_key = "unpositioned" if x is None else f"{x:.1f}"
+                row_key = aligned_key(buckets[layer_name], y, 18.0)
+                row_bucket = buckets[layer_name].setdefault(row_key, {})
+                col_key = aligned_key(row_bucket, x, 30.0)
                 child.set("data-svg-element", {
                     "line": "line-or-interval", "rect": "bar-or-segment",
                     "circle": "point-or-estimate", "polyline": "series-line",
@@ -822,7 +833,7 @@ class Report:
                     child.set("data-svg-x", f"{x:g}")
                 if y is not None:
                     child.set("data-svg-y", f"{y:g}")
-                buckets[layer_name].setdefault(row_key, {}).setdefault(col_key, []).append(child)
+                row_bucket.setdefault(col_key, []).append(child)
 
             for layer_name, layer in layers.items():
                 for row_index, (row_key, columns) in enumerate(sorted(
