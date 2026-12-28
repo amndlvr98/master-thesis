@@ -905,6 +905,16 @@ class Report:
                 column_label = column_label or label
                 node.set("data-row-label", row_label)
                 node.set("data-column-label", column_label)
+                if tag in ("text", "tspan"):
+                    node.set("data-svg-element", "chart-label" if tag == "text" else "chart-label-fragment")
+                    node.set("data-value", "".join(node.itertext()).strip())
+                    node.set("data-label-role", node.get("data-label-role", "displayed-text"))
+                elif not node.get("data-svg-element"):
+                    node.set("data-svg-element", tag)
+                if tag not in ("text", "tspan") and not node.get("data-geometry"):
+                    node.set("data-geometry", json.dumps(
+                        {k: v for k, v in node.attrib.items() if not k.startswith("data-")},
+                        ensure_ascii=False, separators=(",", ":")))
                 for child in list(node):
                     add_inherited_context(child, row_label, column_label)
 
