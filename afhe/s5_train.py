@@ -245,7 +245,7 @@ def fit(cfg, data, dev, seed, log=None, desc="", db=None, key=None, epochs=None,
             neg.rng.bit_generator.state = s["negative_rng"]
             torch.set_rng_state(s["torch_rng"].cpu())
             if s.get("cuda_rng") is not None and torch.cuda.is_available():
-                torch.cuda.set_rng_state_all(s["cuda_rng"])
+                torch.cuda.set_rng_state_all([state.cpu() for state in s["cuda_rng"]])
         if log:
             log.info(f"continuing from the epoch-{s['ep']} checkpoint")
     epoch_pb = bar(total=E, desc=f"{desc} epochs", unit="epoch", leave=True, position=0, level="epoch")
