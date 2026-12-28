@@ -756,6 +756,7 @@ class Report:
                 else:
                     out.append("| " + " | ".join(re.sub(r"<[^>]+>", "", c["t"] + (" " + c["sub"] if c.get("sub") else "") if isinstance(c, dict) else html.unescape(str(c))) for c in r) + " |")
             out.append("")
+        out.extend(["## AI-readable source data", "", "The following JSON contains the structured report tables and underlying analytical records used by the report. Missing records are not zero.", "", "```json", json.dumps(self.ai_data(), ensure_ascii=False, indent=2, default=str), "```", ""])
         return "\n".join(out)
 
 
