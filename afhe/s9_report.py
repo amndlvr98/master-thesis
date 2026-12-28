@@ -912,6 +912,21 @@ class Report:
                 for child in list(layer):
                     add_inherited_context(child)
 
+            def describe_element(node):
+                item = {
+                    "type": node.get("data-svg-element") or node.tag.rsplit("}", 1)[-1],
+                    "row_label": node.get("data-row-label"),
+                    "column_label": node.get("data-column-label"),
+                    "value": node.get("data-value"),
+                    "x": node.get("data-svg-x"),
+                    "y": node.get("data-svg-y"),
+                    "geometry": node.get("data-geometry")
+                }
+                children = [describe_element(child) for child in list(node)]
+                if children:
+                    item["children"] = children
+                return item
+
             metadata = ET.Element("metadata", {"data-chart-metadata": "true"})
             metadata.text = json.dumps({
                 "chart": label,
@@ -919,15 +934,11 @@ class Report:
                     name: {
                         "rows": [{
                             "row_coordinate": row.get("data-svg-row-coordinate"),
+                            "row_label": row.get("data-row-label"),
                             "columns": [{
                                 "column_coordinate": col.get("data-svg-column-coordinate"),
-                                "elements": [{
-                                    "type": node.get("data-svg-element"),
-                                    "value": node.get("data-value"),
-                                    "x": node.get("data-svg-x"),
-                                    "y": node.get("data-svg-y"),
-                                    "geometry": node.get("data-geometry")
-                                } for node in list(col)]
+                                "column_label": col.get("data-column-label"),
+                                "elements": [describe_element(node) for node in list(col)]
                             } for col in list(row)]
                         } for row in list(layer)]
                     } for name, layer in layers.items()
