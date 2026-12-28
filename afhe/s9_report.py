@@ -864,6 +864,54 @@ class Report:
                         for node in nodes:
                             col_group.append(node)
 
+            # Resolve visible text labels once, then copy row/column context onto every
+            # SVG element (including nested groups and their descendants).
+            label_nodes = []
+            for node in layers["labels"].iter():
+                if node is layers["labels"] or node.tag.rsplit("}", 1)[-1] not in ("text", "tspan"):
+                    continue
+                try:
+                    lx = float(node.get("data-svg-x", "nan"))
+                    ly = float(node.get("data-svg-y", "nan"))
+                except (TypeError, ValueError):
+                    continue
+                text_value = node.get("data-value") or "".join(node.itertext()).strip()
+                if text_value:
+                    label_nodes.append((lx, ly, text_value, node.get("data-label-role", "displayed-text")))
+
+            def add_inherited_context(node, inherited_row=None, inherited_column=None):
+                tag = node.tag.rsplit("}", 1)[-1]
+                try:
+                    nx = float(node.get("data-svg-x", "nan"))
+                    ny = float(node.get("data-svg-y", "nan"))
+                except (TypeError, ValueError):
+                    nx = ny = float("nan")
+                row_label = node.get("data-row-label") or inherited_row
+                column_label = node.get("data-column-label") or inherited_column
+                if not row_label and ny == ny:
+                    same_row = [(lx, value) for lx, ly, value, role in label_nodes if abs(ly - ny) <= 18.0]
+                    if same_row:
+                        row_label = min(same_row, key=lambda item: item[0])[1]
+                if not column_label and nx == nx:
+                    headers = [(abs(lx - nx), value) for lx, ly, value, role in label_nodes
+                               if ly < ny - 18.0 and role not in ("row", "row-values")]
+                    if headers:
+                        column_label = min(headers, key=lambda item: item[0])[1]
+                    else:
+                        nearby = [(abs(lx - nx), value) for lx, ly, value, role in label_nodes
+                                  if abs(lx - nx) <= 30.0 and role not in ("row", "row-values")]
+                        column_label = min(nearby, key=lambda item: item[0])[1] if nearby else label
+                row_label = row_label or label
+                column_label = column_label or label
+                node.set("data-row-label", row_label)
+                node.set("data-column-label", column_label)
+                for child in list(node):
+                    add_inherited_context(child, row_label, column_label)
+
+            for layer in layers.values():
+                for child in list(layer):
+                    add_inherited_context(child)
+
             metadata = ET.Element("metadata", {"data-chart-metadata": "true"})
             metadata.text = json.dumps({
                 "chart": label,
