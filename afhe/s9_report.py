@@ -735,9 +735,11 @@ class Report:
         parts[0] = '<section id="summary">' + parts[0] + "</section>"
         stages = "".join(f'<div><span>{s}</span><span>{(self.db.stage_get(s) or {"status": "-"})["status"]}</span></div>' for s in STAGE_ORDER)
         nav = "".join(f'<a href="#{a}">{b}</a>' for a, b in NAV)
-        ai_json = json.dumps(self.ai_data(), ensure_ascii=False, default=str, separators=(",", ":")).replace("</", "<\\/")
+        ai_data = self.ai_data()
+        ai_json = json.dumps(ai_data, ensure_ascii=False, default=str, separators=(",", ":")).replace("</", "<\\/")
+        ai_pretty = esc(json.dumps(ai_data, ensure_ascii=False, indent=2, default=str))
         ai_section = ('<section id="ai-readable-data"><h2>AI-readable data</h2><p class="sub">Structured tables and source analysis values are embedded as JSON in the application/json element with id <code>afhe-report-data</code>. This section is included for AI-assisted review and does not change the visual report.</p>'
-                      '<details><summary>Show machine-readable data</summary><pre>' + esc(json.dumps(self.ai_data(), ensure_ascii=False, indent=2, default=str)) + '</pre></details></section>')
+                      '<details><summary>Show machine-readable data</summary><pre>' + ai_pretty + '</pre></details></section>')
         return (f'<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>AFHE-Rec results</title><meta name="description" content="AFHE-Rec experiment report with tables, charts and embedded machine-readable source data for research analysis."><style>{CSS}</style></head>'
                 f'<body><nav class="rail" aria-label="Sections"><b>AFHE-Rec</b><small>{esc(self.cfg.get("profile", ""))}</small>{nav}<div class="stages">{stages}</div></nav><main>{"".join(parts)}{ai_section}</main>'
                 f'<script type="application/json" id="afhe-report-data">{ai_json}</script></body></html>')
