@@ -1178,7 +1178,7 @@ def serve(cfg, host, port, open_browser, compact=False, include_ai=False, semant
             db = Db(path)
             try:
                 if self.path.startswith("/logs.txt"):
-                    body = "\\n".join(
+                    body = "\n".join(
                         f'{r["ts"]}  [{r["stage"]}] {r["level"]}: {r["msg"]}'
                         for r in db.all("SELECT ts, stage, level, msg FROM log ORDER BY id")
                     ).encode("utf-8")
