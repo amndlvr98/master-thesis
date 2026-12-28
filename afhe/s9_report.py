@@ -1158,6 +1158,7 @@ class Report:
             # Last-resort bounded export: preserve headings/schema and make every
             # omitted record explicit rather than ever writing an oversized file.
             omitted = sum(len(rows) for _, _, rows in tables)
+            omitted += sum(len(rows) for rows in data.get("source_data", {}).values() if isinstance(rows, list))
             tables = [(title, headers, []) for title, headers, _rows in tables]
             data["source_data"] = {}
             data["configuration"] = {"omitted": "size limit"}
