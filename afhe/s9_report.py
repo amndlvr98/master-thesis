@@ -701,8 +701,13 @@ def serve(cfg, host, port, open_browser):
         def log_message(self, *a):
             pass
     srv = HTTPServer((host, port), H)
-    url = f"http://{host}:{port}/"
-    print(f"report for profile {cfg.profile}: {url}   (Ctrl+C to stop; refresh the page after new runs)")
+    url = f"http://127.0.0.1:{port}/"
+    print(f"report for profile {cfg.profile}: {url}")
+    if host in ("0.0.0.0", "::"):
+        print(f"listening on all interfaces at port {port}; use your VM's port-forwarding/tunnel or public IP to access it remotely")
+    else:
+        print(f"listening on {host}:{port}")
+    print("(Ctrl+C to stop; refresh the page after new runs)")
     if open_browser:
         webbrowser.open(url)
     try:
