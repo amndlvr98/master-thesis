@@ -150,7 +150,7 @@ def cmd_report(args, cfg):
         finally:
             db.close()
         return
-    s9_report.serve(cfg, args.host or '0.0.0.0', args.port or cfg.report.port, not args.no_open)
+    s9_report.serve(cfg, args.host or '0.0.0.0', args.port or cfg.report.port, not args.no_open, compact=args.compact, include_ai=args.ai_readable, semantic_html=args.semantic_html)
 
 
 def cmd_doctor(args):
