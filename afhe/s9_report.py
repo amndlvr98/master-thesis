@@ -746,7 +746,7 @@ class Report:
             ai_section = ('<section id="ai-readable-data"><h2>AI-readable data</h2><p class="sub">Structured tables and source analysis values are embedded as JSON in the application/json element with id <code>afhe-report-data</code>.</p>'
                           '<details><summary>Show machine-readable data</summary><pre>' + ai_pretty + '</pre></details></section>')
             ai_script = f'<script type="application/json" id="afhe-report-data">{ai_json}</script>'
-        css = re.sub(r"\\s+", " ", CSS).strip() if self.compact else CSS
+        css = re.sub(r"\s+", " ", CSS).strip() if self.compact else CSS
         return (f'<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>AFHE-Rec results</title><meta name="description" content="AFHE-Rec experiment report with tables and charts."><style>{css}</style></head>'
                 f'<body><nav class="rail" aria-label="Sections"><b>AFHE-Rec</b><small>{esc(self.cfg.get("profile", ""))}</small>{nav}<div class="stages">{stages}</div></nav><main>{"".join(parts)}{ai_section}</main>'
                 f'{ai_script}</body></html>')
@@ -763,7 +763,7 @@ class Report:
                 else:
                     out.append("| " + " | ".join(re.sub(r"<[^>]+>", "", c["t"] + (" " + c["sub"] if c.get("sub") else "") if isinstance(c, dict) else html.unescape(str(c))) for c in r) + " |")
             out.append("")
-        base = "\\n".join(out) + "\\n"
+        base = "\n".join(out) + "\\n"
         data = self.ai_data()
         data["description"] = "Structured AFHE-Rec report values. Missing records are not zero; arrays may be shortened to keep this Markdown export within the 5 MB limit."
         source = data.get("source_data", {})
