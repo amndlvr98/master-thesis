@@ -781,12 +781,17 @@ class Report:
                     child.set("data-svg-element", "chart-label")
                     child.set("data-value", value)
                     child.set("data-label-role", "displayed-value-or-category")
+                    if child.get("y") is not None:
+                        child.set("data-svg-coordinate-y", child.get("y"))
                     labels.append(child)
                 else:
                     child.set("data-svg-element", {
                         "line": "reference-or-value-line", "rect": "bar-or-segment",
                         "circle": "point-estimate", "polyline": "series-line"
                     }.get(tag, tag))
+                    y_coord = child.get("y", child.get("cy", child.get("y1")))
+                    if y_coord is not None:
+                        child.set("data-svg-coordinate-y", y_coord)
                     child.set("data-geometry", json.dumps({k: v for k, v in child.attrib.items()
                                                           if k not in ("data-svg-element", "data-geometry")},
                                                          ensure_ascii=False, separators=(",", ":")))
@@ -811,7 +816,7 @@ class Report:
     # ------------------------------------------------------------------ page
     def page(self, include_ai=False):
         parts = [self.summary(), self.pipeline(), self.data_section(), self.results(), self.evidence(), self.ablations(), self.operating(), self.gate(), self.training(), self.efficiency(), self.models(), self.logs(), self.config()]
-        parts[0] = '<section id="summary">' + parts[0] + "</section>"
+        parts[0] = '<section id="summary" class="report-section" data-report-section="summary" aria-label="Summary">' + parts[0] + "</section>"
         stages = "".join(f'<div><span>{s}</span><span>{(self.db.stage_get(s) or {"status": "-"})["status"]}</span></div>' for s in STAGE_ORDER)
         nav = "".join(f'<a href="#{a}">{b}</a>' for a, b in NAV)
         ai_section = ""
