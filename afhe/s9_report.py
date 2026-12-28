@@ -949,11 +949,22 @@ class Report:
 
             def add_inherited_context(node, inherited_row=None, inherited_column=None):
                 tag = node.tag.rsplit("}", 1)[-1]
-                try:
-                    nx = float(node.get("data-svg-x", "nan"))
-                    ny = float(node.get("data-svg-y", "nan"))
-                except (TypeError, ValueError):
-                    nx = ny = float("nan")
+                nx = coordinate(node, ("x", "cx", "x1"))
+                ny = coordinate(node, ("y", "cy", "y1"))
+                if tag == "polyline" and node.get("points"):
+                    try:
+                        first = node.get("points").strip().split()[0].split(",")
+                        nx, ny = float(first[0]), float(first[1])
+                    except (ValueError, IndexError):
+                        pass
+                if nx is None:
+                    nx = float("nan")
+                else:
+                    node.set("data-svg-x", f"{nx:g}")
+                if ny is None:
+                    ny = float("nan")
+                else:
+                    node.set("data-svg-y", f"{ny:g}")
                 row_label = node.get("data-row-label") or inherited_row
                 column_label = node.get("data-column-label") or inherited_column
                 if not row_label and ny == ny:
