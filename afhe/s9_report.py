@@ -335,7 +335,8 @@ class Report:
                 if not t:
                     continue
                 y, c = top + rh * i + rh / 2, BLUE if t["ci_lo"] > 0 else ORANGE if t["ci_hi"] < 0 else SLATE
-                row_key, column_key = esc(str(v)), esc(title)
+                variant, _base = items[i][0]
+                row_key, column_key = esc(str(variant)), esc(title)
                 out.append(f'<line x1="{sx(t["ci_lo"]):.1f}" x2="{sx(t["ci_hi"]):.1f}" y1="{y}" y2="{y}" stroke="{c}" stroke-width="2.5" data-row-label="{row_key}" data-column-label="{column_key} 95% confidence interval" data-ci-low="{t["ci_lo"]:.8f}" data-ci-high="{t["ci_hi"]:.8f}"/><circle cx="{sx(t["estimate"]):.1f}" cy="{y}" r="4.5" fill="{c}" data-row-label="{row_key}" data-column-label="{column_key} estimate" data-value="{t["estimate"]:.8f}"/>')
         return "".join(out) + "</svg>"
 
@@ -801,9 +802,13 @@ class Report:
             label = root.attrib.get("aria-label", "Report chart")
             root.set("data-chart", re.sub(r"[^a-z0-9]+", "-", label.lower()).strip("-"))
             root.set("data-chart-tree", "layers-rows-columns")
+            root.set("data-row-label", "all chart rows")
+            root.set("data-column-label", "all chart columns")
             title = ET.Element("title")
             title.text = label
             desc = ET.Element("desc")
+            title.set("data-row-label", "all chart rows")
+            title.set("data-column-label", "all chart columns")
             desc.text = ("Hierarchical chart: each layer separates plotted geometry from text labels; "
                          "each row group contains elements aligned at the same vertical coordinate; "
                          "each column group contains elements aligned at the same horizontal coordinate. "
@@ -815,8 +820,10 @@ class Report:
 
             layers = {
                 "geometry": ET.Element("g", {"role": "group", "data-svg-layer": "geometry",
+                                             "data-row-label": "all chart rows", "data-column-label": "all chart columns",
                                              "aria-label": "Plotted marks, bars, intervals, axes and reference lines"}),
                 "labels": ET.Element("g", {"role": "group", "data-svg-layer": "labels",
+                                           "data-row-label": "all chart rows", "data-column-label": "all chart columns",
                                            "aria-label": "Axis titles, series names, category labels and displayed values"})
             }
 
@@ -947,12 +954,34 @@ class Report:
                     node.set("data-geometry", json.dumps(
                         {k: v for k, v in node.attrib.items() if not k.startswith("data-")},
                         ensure_ascii=False, separators=(",", ":")))
-                # Do not let an unlabelled wrapper's chart-level fallback overwrite
-                # the more precise row/column labels that its descendants can resolve.
+                # Resolve children first so a structural row/column group can inherit
+                # the most specific labels exposed by its contained chart elements.
                 for child in list(node):
                     add_inherited_context(child, row_label, column_label)
+                if tag == "g":
+                    for attr in ("data-row-label", "data-column-label"):
+                        current = row_label if attr == "data-row-label" else column_label
+                        if not current:
+                            counts = {}
+                            for descendant in node.iter():
+                                value = descendant.get(attr)
+                                if value and value != label:
+                                    counts[value] = counts.get(value, 0) + 1
+                            if counts:
+                                resolved = max(counts.items(), key=lambda item: item[1])[0]
+                                if attr == "data-row-label":
+                                    row_label = resolved
+                                else:
+                                    column_label = resolved
+                                for descendant in node.iter():
+                                    if descendant.get(attr) in (None, label):
+                                        descendant.set(attr, resolved)
                 node.set("data-row-label", row_label or label)
                 node.set("data-column-label", column_label or label)
+                if node.get("data-svg-row-coordinate") and row_label and row_label != label:
+                    node.set("aria-label", "Row " + row_label)
+                if node.get("data-svg-column-coordinate") and column_label and column_label != label:
+                    node.set("aria-label", "Column " + column_label)
 
             for layer in layers.values():
                 for child in list(layer):
@@ -964,6 +993,11 @@ class Report:
                     "row_label": node.get("data-row-label"),
                     "column_label": node.get("data-column-label"),
                     "value": node.get("data-value"),
+                    "values": node.get("data-values"),
+                    "value_format": node.get("data-value-format"),
+                    "ci_low": node.get("data-ci-low"),
+                    "ci_high": node.get("data-ci-high"),
+                    "series": node.get("data-series"),
                     "x": node.get("data-svg-x"),
                     "y": node.get("data-svg-y"),
                     "geometry": node.get("data-geometry")
@@ -973,7 +1007,9 @@ class Report:
                     item["children"] = children
                 return item
 
-            metadata = ET.Element("metadata", {"data-chart-metadata": "true"})
+            metadata = ET.Element("metadata", {"data-chart-metadata": "true",
+                                                "data-row-label": "all chart rows",
+                                                "data-column-label": "all chart columns"})
             metadata.text = json.dumps({
                 "chart": label,
                 "layers": {
