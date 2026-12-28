@@ -664,14 +664,83 @@ class Report:
         rows = [[esc(k), esc(str(v))] for k, v in flat(c).items()]
         return f'<h2 id=config>Configuration</h2><p class="sub">Snapshot of the most recent run configuration. Every run stores its own snapshot in the database.</p>{self.table("Configuration", ["Option", "Value"], rows, text=True)}'
 
+    # ------------------------------------------------------------------ AI-readable export
+    @staticmethod
+    def _ai_cell(value):
+        if isinstance(value, H):
+            return re.sub(r"<[^>]+>", "", str(value))
+        if isinstance(value, dict):
+            return {k: v for k, v in value.items() if k in ("t", "sub", "bar", "tone", "div", "best")}
+        if value is None or isinstance(value, (str, int, float, bool)):
+            return value
+        return str(value)
+
+    def ai_data(self):
+        """Structured report values plus the underlying non-blob analytical records."""
+        report_tables = []
+        for title, headers, rows in self.tables:
+            clean_rows = []
+            for row in rows:
+                if isinstance(row, tuple) and row and row[0] == "group":
+                    clean_rows.append({"group": row[1]})
+                else:
+                    clean_rows.append([self._ai_cell(cell) for cell in row])
+            report_tables.append({"title": title, "columns": headers, "rows": clean_rows})
+
+        # Include the source rows behind tables and plots. Exclude model weights,
+        # embeddings, user identifiers and raw interaction/item text.
+        queries = {
+            "runs": ("SELECT id, name, variant, family, kind, seed, trial, hp, data_id, status, finished, seconds, best_epoch, val_warm, val_cold, n_params FROM runs WHERE data_id=? ORDER BY id", (self.data_id,)),
+            "metrics": ("SELECT r.variant, r.seed, m.split, m.segment, m.metric, m.value, m.n FROM metrics m JOIN runs r ON r.id=m.run_id WHERE r.data_id=? ORDER BY r.variant, r.seed, m.split, m.segment, m.metric", (self.data_id,)),
+            "epochs": ("SELECT r.variant, r.seed, e.epoch, e.loss, e.val_warm, e.val_cold, e.seconds FROM epochs e JOIN runs r ON r.id=e.run_id WHERE r.data_id=? ORDER BY r.variant, r.seed, e.epoch", (self.data_id,)),
+            "tests": ("SELECT endpoint, family, model, baseline, metric, segment, n, estimate, ci_lo, ci_hi, p, p_holm, p_bh, verdict, detail FROM tests WHERE data_id=? ORDER BY id", (self.data_id,)),
+            "hypotheses": ("SELECT id, statement, verdict, evidence FROM hypotheses WHERE data_id=? ORDER BY id", (self.data_id,)),
+            "gate": ("SELECT r.variant, r.seed, g.grp, g.key, g.g_l, g.g_m, g.g_g, g.var_l, g.var_m, g.var_g, g.entropy, g.n FROM gate g JOIN runs r ON r.id=g.run_id WHERE r.data_id=? ORDER BY r.variant, r.seed, g.grp, g.key", (self.data_id,)),
+            "operating": ("SELECT r.variant, r.seed, o.view, o.gamma, o.feasible, o.ref, o.info FROM operating o JOIN runs r ON r.id=o.run_id WHERE r.data_id=? ORDER BY r.variant, r.seed, o.view", (self.data_id,)),
+            "frontier": ("SELECT r.variant, r.seed, f.view, f.split, f.gamma, f.segment, f.metric, f.value FROM frontier f JOIN runs r ON r.id=f.run_id WHERE r.data_id=? ORDER BY r.variant, r.seed, f.view, f.split, f.gamma, f.segment, f.metric", (self.data_id,)),
+            "dominance": ("SELECT model, other, d_all, lo_all, d_sparse, lo_sparse, dominates FROM dominance WHERE data_id=? ORDER BY model, other", (self.data_id,)),
+            "strata": ("SELECT model, kind, key, metric, value, n FROM strata WHERE data_id=? ORDER BY model, kind, key, metric", (self.data_id,)),
+            "best_hyperparameters": ("SELECT variant, hp, objective, trials FROM best_hp WHERE data_id=? ORDER BY variant", (self.data_id,)),
+            "efficiency": ("SELECT variant, run_id, n_params, train_sec_epoch, ms_per_1000_pairs, ms_per_user_full, gpu_mb, device FROM efficiency ORDER BY variant", ()),
+            "logs_last_1000": ("SELECT ts, stage, level, msg, run_id FROM log ORDER BY id DESC LIMIT 1000", ()),
+        }
+        source_data = {name: self.q(sql, args) for name, (sql, args) in queries.items()}
+        stages = {}
+        for stage in STAGE_ORDER:
+            row = self.db.stage_get(stage)
+            if row:
+                stages[stage] = dict(row)
+        return {
+            "schema": "afhe-report-ai-v1",
+            "description": "Machine-readable companion data embedded in the AFHE-Rec HTML report. Values are from the experiment database; missing records are not zero.",
+            "data_id": self.data_id,
+            "profile": self.cfg.get("profile"),
+            "configuration": self.cfg,
+            "stages": stages,
+            "report_tables": report_tables,
+            "source_data": source_data,
+            "interpretation_notes": [
+                "Metrics are grouped by model variant, seed, split, segment and metric.",
+                "Confidence intervals and p-values are stored in tests; verdicts are the recorded statistical decisions.",
+                "Frontier rows contain the plotted gamma trade-off values.",
+                "Gate rows contain the plotted branch weights and entropy.",
+                "Epoch rows contain the underlying validation/loss curves.",
+                "Binary model weights, embeddings, raw user identifiers and raw interaction records are intentionally excluded."
+            ]
+        }
+
     # ------------------------------------------------------------------ page
     def page(self):
         parts = [self.summary(), self.pipeline(), self.data_section(), self.results(), self.evidence(), self.ablations(), self.operating(), self.gate(), self.training(), self.efficiency(), self.models(), self.logs(), self.config()]
         parts[0] = '<section id="summary">' + parts[0] + "</section>"
         stages = "".join(f'<div><span>{s}</span><span>{(self.db.stage_get(s) or {"status": "-"})["status"]}</span></div>' for s in STAGE_ORDER)
         nav = "".join(f'<a href="#{a}">{b}</a>' for a, b in NAV)
-        return (f'<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>AFHE-Rec results</title><style>{CSS}</style></head>'
-                f'<body><nav class="rail" aria-label="Sections"><b>AFHE-Rec</b><small>{esc(self.cfg.get("profile", ""))}</small>{nav}<div class="stages">{stages}</div></nav><main>{"".join(parts)}</main></body></html>')
+        ai_json = json.dumps(self.ai_data(), ensure_ascii=False, default=str, separators=(",", ":")).replace("</", "<\\/")
+        ai_section = ('<section id="ai-readable-data"><h2>AI-readable data</h2><p class="sub">Structured tables and source analysis values are embedded as JSON in the application/json element with id <code>afhe-report-data</code>. This section is included for AI-assisted review and does not change the visual report.</p>'
+                      '<details><summary>Show machine-readable data</summary><pre>' + esc(json.dumps(self.ai_data(), ensure_ascii=False, indent=2, default=str)) + '</pre></details></section>')
+        return (f'<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>AFHE-Rec results</title><meta name="description" content="AFHE-Rec experiment report with tables, charts and embedded machine-readable source data for research analysis."><style>{CSS}</style></head>'
+                f'<body><nav class="rail" aria-label="Sections"><b>AFHE-Rec</b><small>{esc(self.cfg.get("profile", ""))}</small>{nav}<div class="stages">{stages}</div></nav><main>{"".join(parts)}{ai_section}</main>'
+                f'<script type="application/json" id="afhe-report-data">{ai_json}</script></body></html>')
 
     def markdown(self):
         out = []
