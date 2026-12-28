@@ -143,7 +143,7 @@ def cmd_report(args, cfg):
             open(args.markdown, "w", encoding="utf-8").write(rep.markdown())
             print(f"wrote {args.markdown}")
         return db.close()
-    s9_report.serve(cfg, cfg.report.host, args.port or cfg.report.port, not args.no_open)
+    s9_report.serve(cfg, args.host or cfg.report.host or '0.0.0.0', args.port or cfg.report.port, not args.no_open)
 
 
 def cmd_doctor(args):
@@ -187,6 +187,7 @@ def main(argv=None):
     sub.choices["fit"].add_argument("--job", required=True)
     rp = sub.choices["report"]
     rp.add_argument("--port", type=int, help="default: report.port")
+    rp.add_argument("--host", help="interface to bind (default: 0.0.0.0 for remote access)")
     rp.add_argument("--no-open", action="store_true", help="do not open the browser")
     rp.add_argument("--export", metavar="FILE", help="write one self-contained HTML file instead of serving")
     rp.add_argument("--markdown", metavar="FILE", help="write the tables as Markdown (for the thesis) instead of serving")
