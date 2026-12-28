@@ -158,6 +158,10 @@ def test_report_semantics_and_markdown_limit():
     for raw_svg in svg_samples:
         svg_root = ET.fromstring(rep._semantic_svg_markup(raw_svg))
         assert all(node.get("data-row-label") and node.get("data-column-label") for node in svg_root.iter())
+        labels_layer = next(node for node in svg_root if node.get("data-svg-layer") == "labels")
+        geometry_layer = next(node for node in svg_root if node.get("data-svg-layer") == "geometry")
+        assert any(node.tag == "text" for node in labels_layer.iter()), "nested chart labels were not separated into the labels layer"
+        assert any(node.tag in ("line", "rect", "circle", "polyline") for node in geometry_layer.iter()), "chart marks missing from geometry layer"
     gate_root = ET.fromstring(rep._semantic_svg_markup(svg_samples[1]))
     gate_bar = next(node for node in gate_root.iter("rect") if node.get("data-row-label") == "g8_no_calibration")
     assert gate_bar.get("data-column-label") == "semantic (L)"
