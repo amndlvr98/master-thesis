@@ -900,11 +900,7 @@ class Report:
                     else:
                         nearby = [(abs(lx - nx), value) for lx, ly, value, role in label_nodes
                                   if abs(lx - nx) <= 30.0 and role not in ("row", "row-values")]
-                        column_label = min(nearby, key=lambda item: item[0])[1] if nearby else label
-                row_label = row_label or label
-                column_label = column_label or label
-                node.set("data-row-label", row_label)
-                node.set("data-column-label", column_label)
+                        column_label = min(nearby, key=lambda item: item[0])[1] if nearby else None
                 if tag in ("text", "tspan"):
                     node.set("data-svg-element", "chart-label" if tag == "text" else "chart-label-fragment")
                     node.set("data-value", "".join(node.itertext()).strip())
@@ -915,8 +911,12 @@ class Report:
                     node.set("data-geometry", json.dumps(
                         {k: v for k, v in node.attrib.items() if not k.startswith("data-")},
                         ensure_ascii=False, separators=(",", ":")))
+                # Do not let an unlabelled wrapper's chart-level fallback overwrite
+                # the more precise row/column labels that its descendants can resolve.
                 for child in list(node):
                     add_inherited_context(child, row_label, column_label)
+                node.set("data-row-label", row_label or label)
+                node.set("data-column-label", column_label or label)
 
             for layer in layers.values():
                 for child in list(layer):
