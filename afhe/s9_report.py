@@ -202,12 +202,15 @@ class Report:
         for i, (label, sub, est, a, b, vt, ptxt, ni) in enumerate(rows):
             y = H * i + H / 2 + 2
             col = "#1F6FB5" if a > 0 else "#C4571A" if b < 0 else "#5C6B7A"
+            row_key = esc(str(label))
+            out.append(f'<g role="group" data-svg-row-index="{i}" data-svg-row-label="{row_key}" data-column-label="Effect size and confidence interval" aria-label="Effect for {row_key}">')
             if ni:
-                out.append(f'<line x1="{sx(-delta):.1f}" x2="{sx(-delta):.1f}" y1="{y - 12:.1f}" y2="{y + 12:.1f}" stroke="#C4571A" stroke-dasharray="3 2"/>')
-            out.append(f'<text x="0" y="{y - 2:.1f}" style="font-weight:600">{esc(label)}</text><text class="m" x="0" y="{y + 14:.1f}">{esc(sub)}</text>'
-                       f'<line x1="{sx(a):.1f}" x2="{sx(b):.1f}" y1="{y:.1f}" y2="{y:.1f}" stroke="{col}" stroke-width="2.5"/><circle cx="{sx(est):.1f}" cy="{y:.1f}" r="4.5" fill="{col}"/>'
-                       f'<text x="{L + P + 24}" y="{y - 2:.1f}" style="fill:{col};font-weight:600">{est:+.1%}  {esc(vt)}</text>'
-                       f'<text class="m" x="{L + P + 24}" y="{y + 14:.1f}">95% [{a:+.1%}, {b:+.1%}]  {esc(ptxt)}</text>')
+                out.append(f'<line x1="{sx(-delta):.1f}" x2="{sx(-delta):.1f}" y1="{y - 12:.1f}" y2="{y + 12:.1f}" stroke="#C4571A" stroke-dasharray="3 2" data-row-label="{row_key}" data-column-label="Non-inferiority margin" data-value="{(-delta):.8f}"/>')
+            out.append(f'<text x="0" y="{y - 2:.1f}" style="font-weight:600" data-label-role="row" data-row-label="{row_key}">{row_key}</text><text class="m" x="0" y="{y + 14:.1f}" data-row-label="{row_key}">{esc(sub)}</text>'
+                       f'<line x1="{sx(a):.1f}" x2="{sx(b):.1f}" y1="{y:.1f}" y2="{y:.1f}" stroke="{col}" stroke-width="2.5" data-row-label="{row_key}" data-column-label="95% confidence interval" data-ci-low="{a:.8f}" data-ci-high="{b:.8f}"/><circle cx="{sx(est):.1f}" cy="{y:.1f}" r="4.5" fill="{col}" data-row-label="{row_key}" data-column-label="Effect estimate" data-value="{est:.8f}"/>'
+                       f'<text x="{L + P + 24}" y="{y - 2:.1f}" style="fill:{col};font-weight:600" data-row-label="{row_key}" data-column-label="Effect estimate and verdict" data-value="{est:.8f}">{est:+.1%}  {esc(vt)}</text>'
+                       f'<text class="m" x="{L + P + 24}" y="{y + 14:.1f}" data-row-label="{row_key}" data-column-label="Confidence interval and p-value" data-ci-low="{a:.8f}" data-ci-high="{b:.8f}">95% [{a:+.1%}, {b:+.1%}]  {esc(ptxt)}</text>')
+            out.append("</g>")
         ya = H * len(rows) + 20
         out.append(f'<text class="m" x="{sx(0):.1f}" y="{ya}" text-anchor="middle">0</text>')
         for v in (lo, hi):
@@ -250,8 +253,11 @@ class Report:
                    f'<text class="m" x="44" y="{H - 34}" text-anchor="end">{y0:.3f}</text><text class="m" x="44" y="16" text-anchor="end">{y1:.3f}</text>')
         for i, (name, s) in enumerate(series.items()):
             c = cols[i % len(cols)]
-            out.append(f'<polyline fill="none" stroke="{c}" stroke-width="2" points="{" ".join(f"{sx(a):.1f},{sy(b):.1f}" for a, b in s)}"/>'
-                       f'<text x="{sx(s[-1][0]) + 6:.1f}" y="{sy(s[-1][1]) + 4:.1f}" style="fill:{c}">{esc(name)}</text>')
+            points_json = esc(json.dumps([[float(a), float(b)] for a, b in s], separators=(",", ":")))
+            series_name = esc(str(name))
+            out.append(f'<g role="group" data-svg-row-label="{series_name}" data-column-label="{esc(ylabel)} by {esc(xlabel)}" data-series="{series_name}">'
+                       f'<polyline fill="none" stroke="{c}" stroke-width="2" points="{" ".join(f"{sx(a):.1f},{sy(b):.1f}" for a, b in s)}" data-row-label="{series_name}" data-column-label="{esc(ylabel)} over {esc(xlabel)}" data-values="{points_json}" data-value="{float(s[-1][1]):.8f}"/>'
+                       f'<text x="{sx(s[-1][0]) + 6:.1f}" y="{sy(s[-1][1]) + 4:.1f}" style="fill:{c}" data-row-label="{series_name}" data-column-label="Series label">{series_name}</text></g>')
         return "".join(out) + "</svg>"
 
     # ------------------------------------------------------------------ sections
@@ -264,7 +270,7 @@ class Report:
             y = top + rh * i
             if i and group_of(v) != group_of(vs[i - 1]):
                 out.append(f'<line x1="0" x2="{W}" y1="{y}" y2="{y}" stroke="#D5DCE3"/>')
-            out.append(f'<text x="0" y="{y + 15}">{esc(v)}</text>')
+            out.append(f'<text x="0" y="{y + 15}" data-label-role="row" data-row-label="{esc(v)}">{esc(v)}</text>')
         for pi, (seg, title) in enumerate(panels):
             vals = {v: A[(v, seg, "ndcg@10")] for v in vs if (v, seg, "ndcg@10") in A}
             if not vals:
@@ -277,10 +283,11 @@ class Report:
                     continue
                 m, sd, n = vals[v]
                 y, win = top + rh * i, m >= best - 1e-12
-                out.append(f'<rect x="{x0}" y="{y + 4}" width="{max(m * sc, 1):.1f}" height="{rh - 8}" fill="{GROUP_COLOR[group_of(v)]}"' + (' stroke="#17212B" stroke-width="1.6"' if win else "") + "/>")
+                row_key, column_key = esc(str(v)), esc(str(title))
+                out.append(f'<rect x="{x0}" y="{y + 4}" width="{max(m * sc, 1):.1f}" height="{rh - 8}" fill="{GROUP_COLOR[group_of(v)]}" data-row-label="{row_key}" data-column-label="{column_key}" data-value="{m:.8f}" data-value-format="ndcg@10"' + (' stroke="#17212B" stroke-width="1.6"' if win else "") + "/>")
                 if n > 1:
-                    out.append(f'<line x1="{x0 + max(m - sd, 0) * sc:.1f}" x2="{x0 + (m + sd) * sc:.1f}" y1="{y + rh / 2}" y2="{y + rh / 2}" stroke="#17212B" stroke-opacity=".55"/>')
-                out.append(f'<text class="m" x="{x0 + (m + sd) * sc + 6:.1f}" y="{y + 15}"' + (' style="font-weight:700"' if win else "") + f">{m:.4f}</text>")
+                    out.append(f'<line x1="{x0 + max(m - sd, 0) * sc:.1f}" x2="{x0 + (m + sd) * sc:.1f}" y1="{y + rh / 2}" y2="{y + rh / 2}" stroke="#17212B" stroke-opacity=".55" data-row-label="{row_key}" data-column-label="{column_key} standard deviation" data-ci-low="{max(m - sd, 0):.8f}" data-ci-high="{m + sd:.8f}"/>')
+                out.append(f'<text class="m" x="{x0 + (m + sd) * sc + 6:.1f}" y="{y + 15}" data-row-label="{row_key}" data-column-label="{column_key}" data-value="{m:.8f}"' + (' style="font-weight:700"' if win else "") + f">{m:.4f}</text>")
         return "".join(out) + "</svg>"
 
     @staticmethod
@@ -295,9 +302,12 @@ class Report:
         for k, (name, ys) in enumerate(series.items()):
             c = cols[k % len(cols)]
             pts = [(sx(i), sy(y)) for i, y in enumerate(ys)]
-            out.append(f'<polyline fill="none" stroke="{c}" stroke-width="2" points="{" ".join(f"{a:.1f},{b:.1f}" for a, b in pts)}"/>')
-            out += [f'<circle cx="{a:.1f}" cy="{b:.1f}" r="3.5" fill="{c}"/>' for a, b in pts]
-            out.append(f'<text x="{pts[-1][0] + 8:.1f}" y="{pts[-1][1] + 4:.1f}" style="fill:{c}">{esc(name)}</text>')
+            series_name = esc(str(name))
+            values_json = esc(json.dumps([float(y) for y in ys], separators=(",", ":")))
+            out.append(f'<g role="group" data-svg-row-label="{series_name}" data-column-label="NDCG@10 by segment" data-series="{series_name}">')
+            out.append(f'<polyline fill="none" stroke="{c}" stroke-width="2" points="{" ".join(f"{a:.1f},{b:.1f}" for a, b in pts)}" data-row-label="{series_name}" data-column-label="NDCG@10 across segments" data-values="{values_json}"/>')
+            out += [f'<circle cx="{a:.1f}" cy="{b:.1f}" r="3.5" fill="{c}" data-row-label="{series_name}" data-column-label="{esc(labels[i])}" data-value="{float(ys[i]):.8f}" data-value-format="ndcg@10"/>' for i, (a, b) in enumerate(pts)]
+            out.append(f'<text x="{pts[-1][0] + 8:.1f}" y="{pts[-1][1] + 4:.1f}" style="fill:{c}" data-row-label="{series_name}" data-column-label="Series label">{series_name}</text></g>')
         return "".join(out) + "</svg>"
 
     def ablation_forest(self, by):
@@ -309,7 +319,7 @@ class Report:
             y = top + rh * i
             if i and items[i - 1][0][1] != base:
                 out.append(f'<line x1="0" x2="{W}" y1="{y}" y2="{y}" stroke="#D5DCE3"/>')
-            out.append(f'<text x="0" y="{y + 16}">{esc(v)}</text>')
+            out.append(f'<text x="0" y="{y + 16}" data-label-role="row" data-row-label="{esc(v)}">{esc(v)}</text>')
         for pi, (s, title) in enumerate((("all", "All targets"), ("sparse", "Sparse targets"))):
             ts = [seg[s] for _, seg in items if s in seg]
             if not ts:
@@ -325,7 +335,8 @@ class Report:
                 if not t:
                     continue
                 y, c = top + rh * i + rh / 2, BLUE if t["ci_lo"] > 0 else ORANGE if t["ci_hi"] < 0 else SLATE
-                out.append(f'<line x1="{sx(t["ci_lo"]):.1f}" x2="{sx(t["ci_hi"]):.1f}" y1="{y}" y2="{y}" stroke="{c}" stroke-width="2.5"/><circle cx="{sx(t["estimate"]):.1f}" cy="{y}" r="4.5" fill="{c}"/>')
+                row_key, column_key = esc(str(v)), esc(title)
+                out.append(f'<line x1="{sx(t["ci_lo"]):.1f}" x2="{sx(t["ci_hi"]):.1f}" y1="{y}" y2="{y}" stroke="{c}" stroke-width="2.5" data-row-label="{row_key}" data-column-label="{column_key} 95% confidence interval" data-ci-low="{t["ci_lo"]:.8f}" data-ci-high="{t["ci_hi"]:.8f}"/><circle cx="{sx(t["estimate"]):.1f}" cy="{y}" r="4.5" fill="{c}" data-row-label="{row_key}" data-column-label="{column_key} estimate" data-value="{t["estimate"]:.8f}"/>')
         return "".join(out) + "</svg>"
 
     def summary(self):
