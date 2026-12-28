@@ -489,32 +489,54 @@ def _parallel_workers(cfg, spawn, jobs, parallel, log, progress=None):
 
         def read_progress():
             nonlocal offset
-            while not stop_reader.is_set():
+            while True:
+                lines = []
                 try:
                     with open(progress_path, "r", encoding="utf-8") as stream:
                         stream.seek(offset)
                         lines = stream.readlines()
                         offset = stream.tell()
-                    for line in lines:
-                        try:
-                            event = json.loads(line)
-                        except (ValueError, TypeError):
-                            continue
-                        with progress_lock:
-                            level = event.get("level", "batch")
-                            pb = worker_bars[worker_id - 1][level if level in ("epoch", "batch") else "batch"]
-                            desc_now = event.get("desc", f"worker {worker_id}")
-                            total_now = event.get("total") or 1
-                            current = min(int(event.get("n", 0)), total_now)
-                            if pb.desc != desc_now or pb.total != total_now or current < pb.n:
-                                pb.reset(total=total_now)
-                                pb.set_description_str(desc_now)
-                            if current > pb.n:
-                                pb.update(current - pb.n)
-                            pb.refresh()
                 except FileNotFoundError:
                     pass
+                for line in lines:
+                    try:
+                        event = json.loads(line)
+                    except (ValueError, TypeError):
+                        continue
+                    with progress_lock:
+                        level = event.get("level", "batch")
+                        if level == "status":
+                            # Status records are appended by the coordinator only
+                            # after the child exits. They follow all child events
+                            # in the same file, so a late epoch update cannot erase
+                            # the terminal state.
+                            for pb in worker_bars[worker_id - 1].values():
+                                total_now = 1
+                                pb.reset(total=total_now)
+                                pb.set_description_str(event["desc"])
+                                pb.update(1)
+                                pb.refresh()
+                            continue
+                        pb = worker_bars[worker_id - 1][level if level in ("epoch", "batch") else "batch"]
+                        desc_now = event.get("desc", f"worker {worker_id}")
+                        total_now = event.get("total") or 1
+                        current = min(int(event.get("n", 0)), total_now)
+                        if pb.desc != desc_now or pb.total != total_now or current < pb.n:
+                            pb.reset(total=total_now)
+                            pb.set_description_str(desc_now)
+                        if current > pb.n:
+                            pb.update(current - pb.n)
+                        pb.refresh()
+                if stop_reader.is_set() and not lines:
+                    break
                 stop_reader.wait(0.1)
+
+        def report_status(message):
+            # One append-only stream preserves ordering relative to child events.
+            event = {"level": "status", "desc": message}
+            with open(progress_path, "a", encoding="utf-8") as stream:
+                stream.write(json.dumps(event, separators=(",", ":")) + "\n")
+                stream.flush()
 
         reader = Thread(target=read_progress, name=f"afhe-progress-{worker_id}", daemon=True)
         reader.start()
@@ -524,11 +546,18 @@ def _parallel_workers(cfg, spawn, jobs, parallel, log, progress=None):
                 ok = _isolated_worker(cfg, spawn, v, worker_job, desc)
                 if ok:
                     completed.append(desc)
+                    report_status(f"worker {worker_id}: finished {desc}")
                 else:
                     failed.append(desc)
+                    report_status(f"worker {worker_id}: FAILED {desc}")
                 with progress_lock:
                     if progress is not None:
                         progress.update(1)
+            # Leave a durable, visible terminal state on both bars for this lane.
+            report_status(
+                f"worker {worker_id}: {'finished' if not failed else 'finished with failures'} "
+                f"({len(completed)}/{len(lane)} jobs)"
+            )
             return {"failed": failed, "completed": completed}
         finally:
             stop_reader.set()
