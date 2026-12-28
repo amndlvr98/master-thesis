@@ -392,7 +392,7 @@ class Report:
         pinfo = db.stage_info("protocol") or {}
         c.append(("Leakage checks passed (no cold item in training; test-cold never a validation target)", "met" if done("protocol") else "not met", "checked every time the protocol is built"))
         c.append(("Segment thresholds recorded", "met" if pinfo.get("thresholds") else "not met", str(pinfo.get("thresholds", ""))))
-        tf = (db.stage_info("data") or {}).get("text", {}).get("fields", [])
+        tf = ((db.stage_info("data") or {}).get("text") or {}).get("fields", [])
         c.append(("Item text uses only title, brand, categories, description", "met" if tf and set(tf) <= {"title", "brand", "categories", "description"} else "not met", ", ".join(tf)))
         eval_info = db.stage_info("eval") or {}
         c.append(("Evaluation is full ranking over all items", "met" if done("eval") else "not met", f'{eval_info.get("test_users", "")} test users'))
@@ -402,7 +402,7 @@ class Report:
         c.append(("Same number of seeds for every model", "met" if k and len({x["n"] for x in k}) == 1 else "not met", f'{k[0]["n"]} seeds' if k else ""))
         si = db.stage_info("stats") or {}
         c.append(("Strongest baselines and operating point chosen on validation", "met" if si.get("strongest") else "not met", str(si.get("strongest", ""))))
-        cv = si.get("seed_cv_pct", {})
+        cv = si.get("seed_cv_pct") or {}
         c.append(("Non-inferiority margin larger than twice the seed noise", "met" if si and (not cv or 2 * max(cv.values()) <= 100 * si.get("delta_rel", .03)) else "not met",
                   f'margin {si.get("delta_rel", "")}, largest seed variation {max(cv.values()) if cv else "n/a"}%'))
         h = self.q("SELECT COUNT(*) n FROM tests WHERE p_holm IS NOT NULL AND data_id=?", (self.data_id,))[0]["n"]
@@ -430,7 +430,7 @@ class Report:
         density = f.get("density_pct")
         if density is None:
             density = round(100 * interactions / (users * items), 4) if users and items else 0
-        sampled, after = d.get("sampled", {}), d.get("after_kcore", {})
+        sampled, after = d.get("sampled") or {}, d.get("after_kcore") or {}
         out.append(f'<p>{users:,} users, {items:,} items, {interactions:,} interactions ({avg_user} per user, {avg_item} per item, density {density}%). '
                    f'Raw sample before the k-core: {sampled.get("users", 0):,} users, {sampled.get("interactions", 0):,} interactions; after the k-core {after.get("users", 0):,} users.</p>')
         if p and p.get("segments"):
