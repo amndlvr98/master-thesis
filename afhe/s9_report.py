@@ -1161,3 +1161,54 @@ class Report:
             raise ValueError(f"Markdown report cannot fit within {max_bytes} bytes even after row truncation.")
         return result
 
+
+
+
+def build(db, compact=False, include_ai=False, semantic_html=False):
+    """Build a self-contained HTML report from an already-open database."""
+    return Report(db, compact=compact, semantic_html=semantic_html).page(include_ai=include_ai)
+
+
+def serve(cfg, host, port, open_browser, compact=False, include_ai=False, semantic_html=False):
+    """Serve the live report, preserving the same rendering options as file exports."""
+    path = db_path(cfg)
+
+    class H(BaseHTTPRequestHandler):
+        def do_GET(self):
+            db = Db(path)
+            try:
+                if self.path.startswith("/logs.txt"):
+                    body = "\\n".join(
+                        f'{r["ts"]}  [{r["stage"]}] {r["level"]}: {r["msg"]}'
+                        for r in db.all("SELECT ts, stage, level, msg FROM log ORDER BY id")
+                    ).encode("utf-8")
+                    ctype = "text/plain; charset=utf-8"
+                else:
+                    body = build(db, compact=compact, include_ai=include_ai,
+                                 semantic_html=semantic_html).encode("utf-8")
+                    ctype = "text/html; charset=utf-8"
+            finally:
+                db.close()
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    srv = HTTPServer((host, port), H)
+    url = f"http://127.0.0.1:{port}/"
+    print(f"report for profile {cfg.profile}: {url}")
+    if host in ("0.0.0.0", "::"):
+        print(f"listening on all interfaces at port {port}; use your VM's port-forwarding/tunnel or public IP to access it remotely")
+    else:
+        print(f"listening on {host}:{port}")
+    print("(Ctrl+C to stop; refresh the page after new runs)")
+    if open_browser:
+        webbrowser.open(url)
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        pass
