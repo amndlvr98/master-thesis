@@ -114,8 +114,8 @@ class Report:
                 semantic_row = (f' data-row-index="{ri}" data-row-key="{esc(group)}"'
                                 f' data-row-label="{esc(group)}" data-row-type="group"') if self.semantic_html else ' data-row-type="group"'
                 cell_semantic = (f' data-row-index="{ri}" data-row-label="{esc(group)}"'
-                                 f' data-column-index="0" data-column-label="{esc(headers[0] if headers else "")}"'
-                                 f' data-value="{esc(group)}"') if self.semantic_html else ""
+                                 f' data-column-index="0" data-column-span="{len(headers)}"'
+                                 f' data-column-label="all columns" data-value="{esc(group)}"') if self.semantic_html else ""
                 body += (f'<tr class="group"{semantic_row}><td colspan="{len(headers)}"{cell_semantic}>'
                          f'{esc(group)}</td></tr>')
             else:
