@@ -219,7 +219,11 @@ def main(argv=None):
         if args.cmd == "fit":
             from . import s5_train
             from .data import load_data
-            return s5_train.run_job(cfg, db, Logger(db, f"fit {cfg.variant}"), load_data(db, cfg), json.loads(args.job))
+            job = json.loads(args.job)
+            # Use the coordinator's resolved snapshot before loading data too;
+            # otherwise even data loading can observe a different profile / --set.
+            worker_cfg = C.from_json(job["_config"]) if job.get("_config") else cfg
+            return s5_train.run_job(worker_cfg, db, Logger(db, f"fit {worker_cfg.variant}"), load_data(db, worker_cfg), job)
         if args.cmd in ("tune", "train"):
             return cmd_models(args, cfg, db)
         if args.cmd in ("eval", "analyze", "stats"):
