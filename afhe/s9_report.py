@@ -1029,6 +1029,12 @@ class Report:
             root.insert(2, metadata)
             root.append(layers["geometry"])
             root.append(layers["labels"])
+            # Ensure even chart title/description and structural wrappers carry
+            # explicit chart-level context; specific row/column labels stay intact.
+            for node in root.iter():
+                node.setdefault("data-row-label", "all chart rows")
+                node.setdefault("data-column-label", "all chart columns")
+                node.setdefault("data-svg-element", node.tag.rsplit("}", 1)[-1])
             return ET.tostring(root, encoding="unicode", short_empty_elements=True)
         return re.sub(r"<svg\b[^>]*>.*?</svg>", enrich, fragment, flags=re.S)
 
