@@ -750,7 +750,7 @@ class Report:
 
     @staticmethod
     def _semantic_svg_markup(fragment):
-        """Give inline charts a compact, nested SVG tree without duplicating plotted data."""
+        """Create a compact semantic tree for every inline SVG without adding experiment records."""
         def enrich(match):
             raw = match.group(0)
             try:
@@ -759,59 +759,121 @@ class Report:
                 return raw
             label = root.attrib.get("aria-label", "Report chart")
             root.set("data-chart", re.sub(r"[^a-z0-9]+", "-", label.lower()).strip("-"))
-            root.set("data-chart-tree", "geometry-and-labels")
+            root.set("data-chart-tree", "layers-rows-columns")
             title = ET.Element("title")
             title.text = label
             desc = ET.Element("desc")
-            desc.text = ("Semantic chart tree. Text nodes expose displayed labels and numeric values in data-value; "
-                         "shape nodes expose their SVG geometry attributes. Use each chart item's label and "
-                         "the enclosing HTML section/table context to interpret the plotted value.")
+            desc.text = ("Hierarchical chart: each layer separates plotted geometry from text labels; "
+                         "each row group contains elements aligned at the same vertical coordinate; "
+                         "each column group contains elements aligned at the same horizontal coordinate. "
+                         "Element data-value attributes expose displayed values; geometry attributes expose "
+                         "the plotted coordinates and dimensions. Row and column groups describe visual "
+                         "alignment, not necessarily source-table records.")
             root.insert(0, title)
             root.insert(1, desc)
-            geometry = ET.Element("g", {"role": "group", "data-svg-layer": "geometry",
-                                        "aria-label": "Plotted marks and reference lines"})
-            labels = ET.Element("g", {"role": "group", "data-svg-layer": "labels",
-                                      "aria-label": "Axis, series, category and displayed value labels"})
-            children = list(root)
-            for child in children[2:]:
+
+            layers = {
+                "geometry": ET.Element("g", {"role": "group", "data-svg-layer": "geometry",
+                                             "aria-label": "Plotted marks, bars, intervals, axes and reference lines"}),
+                "labels": ET.Element("g", {"role": "group", "data-svg-layer": "labels",
+                                           "aria-label": "Axis titles, series names, category labels and displayed values"})
+            }
+
+            def coordinate(node, names):
+                for name in names:
+                    value = node.get(name)
+                    if value is not None:
+                        try:
+                            return float(value)
+                        except (TypeError, ValueError):
+                            return None
+                return None
+
+            buckets = {name: {} for name in layers}
+            for child in list(root)[2:]:
                 root.remove(child)
                 tag = child.tag.rsplit("}", 1)[-1]
-                if tag == "text":
+                is_text = tag in ("text", "tspan")
+                layer_name = "labels" if is_text else "geometry"
+                x = coordinate(child, ("x", "cx", "x1"))
+                y = coordinate(child, ("y", "cy", "y1"))
+                if tag == "polyline" and child.get("points"):
+                    try:
+                        first = child.get("points").strip().split()[0].split(",")
+                        x, y = float(first[0]), float(first[1])
+                    except (ValueError, IndexError):
+                        pass
+                row_key = "unpositioned" if y is None else f"{y:.1f}"
+                col_key = "unpositioned" if x is None else f"{x:.1f}"
+                child.set("data-svg-element", {
+                    "line": "line-or-interval", "rect": "bar-or-segment",
+                    "circle": "point-or-estimate", "polyline": "series-line",
+                    "text": "chart-label", "tspan": "chart-label-fragment"
+                }.get(tag, tag))
+                if is_text:
                     value = "".join(child.itertext()).strip()
-                    child.set("data-svg-element", "chart-label")
                     child.set("data-value", value)
-                    child.set("data-label-role", "displayed-value-or-category")
-                    if child.get("y") is not None:
-                        child.set("data-svg-coordinate-y", child.get("y"))
-                    labels.append(child)
+                    child.set("data-label-role", "displayed-text")
                 else:
-                    child.set("data-svg-element", {
-                        "line": "reference-or-value-line", "rect": "bar-or-segment",
-                        "circle": "point-estimate", "polyline": "series-line"
-                    }.get(tag, tag))
-                    y_coord = child.get("y", child.get("cy", child.get("y1")))
-                    if y_coord is not None:
-                        child.set("data-svg-coordinate-y", y_coord)
-                    child.set("data-geometry", json.dumps({k: v for k, v in child.attrib.items()
-                                                          if k not in ("data-svg-element", "data-geometry")},
-                                                         ensure_ascii=False, separators=(",", ":")))
-                    geometry.append(child)
+                    child.set("data-geometry", json.dumps(
+                        {k: v for k, v in child.attrib.items() if not k.startswith("data-")},
+                        ensure_ascii=False, separators=(",", ":")))
+                if x is not None:
+                    child.set("data-svg-x", f"{x:g}")
+                if y is not None:
+                    child.set("data-svg-y", f"{y:g}")
+                buckets[layer_name].setdefault(row_key, {}).setdefault(col_key, []).append(child)
+
+            for layer_name, layer in layers.items():
+                for row_index, (row_key, columns) in enumerate(sorted(
+                        buckets[layer_name].items(),
+                        key=lambda item: (item[0] == "unpositioned",
+                                          float(item[0]) if item[0] != "unpositioned" else 0))):
+                    row_group = ET.SubElement(layer, "g", {
+                        "role": "group", "data-svg-row-index": str(row_index),
+                        "data-svg-row-coordinate": row_key,
+                        "aria-label": ("Unpositioned" if row_key == "unpositioned"
+                                       else f"Chart row aligned at y={row_key}")
+                    })
+                    for col_index, (col_key, nodes) in enumerate(sorted(
+                            columns.items(),
+                            key=lambda item: (item[0] == "unpositioned",
+                                              float(item[0]) if item[0] != "unpositioned" else 0))):
+                        col_group = ET.SubElement(row_group, "g", {
+                            "role": "group", "data-svg-column-index": str(col_index),
+                            "data-svg-column-coordinate": col_key,
+                            "aria-label": ("Unpositioned column" if col_key == "unpositioned"
+                                           else f"Chart column aligned at x={col_key}")
+                        })
+                        for node in nodes:
+                            col_group.append(node)
+
             metadata = ET.Element("metadata", {"data-chart-metadata": "true"})
             metadata.text = json.dumps({
                 "chart": label,
-                "displayed_text": ["".join(node.itertext()).strip() for node in labels.iter("text")],
-                "geometry": [{"element": node.tag.rsplit("}", 1)[-1],
-                              "attributes": {k: v for k, v in node.attrib.items()
-                                             if not k.startswith("data-")}}
-                             for node in geometry]
+                "layers": {
+                    name: {
+                        "rows": [{
+                            "row_coordinate": row.get("data-svg-row-coordinate"),
+                            "columns": [{
+                                "column_coordinate": col.get("data-svg-column-coordinate"),
+                                "elements": [{
+                                    "type": node.get("data-svg-element"),
+                                    "value": node.get("data-value"),
+                                    "x": node.get("data-svg-x"),
+                                    "y": node.get("data-svg-y"),
+                                    "geometry": node.get("data-geometry")
+                                } for node in list(col)]
+                            } for col in list(row)]
+                        } for row in list(layer)]
+                    } for name, layer in layers.items()
+                }
             }, ensure_ascii=False, separators=(",", ":"))
             root.insert(2, metadata)
-            if len(geometry):
-                root.append(geometry)
-            if len(labels):
-                root.append(labels)
+            root.append(layers["geometry"])
+            root.append(layers["labels"])
             return ET.tostring(root, encoding="unicode", short_empty_elements=True)
-        return re.sub(r"<svg\b[^>]*>.*?</svg>", enrich, fragment, flags=re.S)
+        return re.sub(r"<svg\\b[^>]*>.*?</svg>", enrich, fragment, flags=re.S)
 
     # ------------------------------------------------------------------ page
     def page(self, include_ai=False):
