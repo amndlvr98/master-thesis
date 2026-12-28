@@ -368,7 +368,10 @@ def execute(db, c, data, dev, kind, seed, trial, hp, key, log=None, desc=""):
 
 def run_job(cfg, db, log, data, job):
     """Entry point of an isolated worker process (python -m afhe fit): cfg already carries the variant and any --set."""
-    c = with_hp(cfg, job["hp"])
+    # The coordinator sends its fully resolved, hyper-parameter-applied config.
+    # Reconstructing it from CLI flags can diverge (profiles, --set, environment,
+    # and worker-only resource overrides), producing a false fingerprint mismatch.
+    c = C.from_json(job.pop("_config")) if job.get("_config") else with_hp(cfg, job["hp"])
     key = run_key(c, job["hp"], job["seed"], job["kind"], data.id)
     assert key == job["key"], "worker configuration differs from the parent (different --profile / --set?)"
     desc = f"{cfg.variant} {'trial ' + str(job['trial'] + 1) if job['kind'] == 'tune' else 's' + str(job['seed'])}"
@@ -379,8 +382,12 @@ def submit(cfg, db, log, data, dev, v, c, kind, seed, trial, hp, key, spawn, des
     """Run one job in-process, or (spawn) in a fresh process that is retried if it crashes. The result is read back from the database."""
     if spawn is None or c.family in NO_TRAIN:
         return execute(db, c, data, dev, kind, seed, trial, hp, key, log.child(log.stage), desc)
+    # Serialize the exact config used to calculate key; workers must not
+    # independently resolve profiles / overrides and accidentally drift.
+    worker_job = {"kind": kind, "seed": seed, "trial": trial, "hp": hp,
+                  "key": key, "_config": json.dumps(c)}
     for attempt in range(1 + cfg.compute.retries):
-        if spawn(v, {"kind": kind, "seed": seed, "trial": trial, "hp": hp, "key": key}) and db.one("SELECT 1 FROM runs WHERE key=? AND status='done'", (key,)):
+        if spawn(v, worker_job) and db.one("SELECT 1 FROM runs WHERE key=? AND status='done'", (key,)):
             return
         log.warn(f"{desc}: the job crashed (attempt {attempt + 1}/{1 + cfg.compute.retries}); retrying from its last epoch checkpoint")
     raise RuntimeError(f"{desc}: failed {1 + cfg.compute.retries} times; finished work is kept, fix the cause and run the same command again")
