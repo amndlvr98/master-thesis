@@ -7,6 +7,7 @@ import html
 import json
 import os
 import re
+import xml.etree.ElementTree as ET
 import webbrowser
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import numpy as np
@@ -735,6 +736,50 @@ class Report:
             ]
         }
 
+    @staticmethod
+    def _semantic_svg_markup(fragment):
+        """Give inline charts a compact, nested SVG tree without duplicating plotted data."""
+        def enrich(match):
+            raw = match.group(0)
+            try:
+                root = ET.fromstring(raw)
+            except ET.ParseError:
+                return raw
+            label = root.attrib.get("aria-label", "Report chart")
+            root.set("data-chart", re.sub(r"[^a-z0-9]+", "-", label.lower()).strip("-"))
+            root.set("data-chart-tree", "geometry-and-labels")
+            title = ET.Element("title")
+            title.text = label
+            desc = ET.Element("desc")
+            desc.text = ("Structured chart: geometry contains plotted marks and reference lines; "
+                         "labels contains the text labels and displayed values. Interpret each mark "
+                         "using its nearby label and the enclosing report section.")
+            root.insert(0, title)
+            root.insert(1, desc)
+            geometry = ET.Element("g", {"role": "group", "data-svg-layer": "geometry",
+                                        "aria-label": "Plotted marks and reference lines"})
+            labels = ET.Element("g", {"role": "group", "data-svg-layer": "labels",
+                                      "aria-label": "Axis, series, category and value labels"})
+            children = list(root)
+            for child in children[2:]:
+                root.remove(child)
+                tag = child.tag.rsplit("}", 1)[-1]
+                if tag == "text":
+                    child.set("data-svg-element", "chart-label")
+                    labels.append(child)
+                else:
+                    child.set("data-svg-element", {
+                        "line": "reference-or-value-line", "rect": "bar-or-segment",
+                        "circle": "point-estimate", "polyline": "series-line"
+                    }.get(tag, tag))
+                    geometry.append(child)
+            if len(geometry):
+                root.append(geometry)
+            if len(labels):
+                root.append(labels)
+            return ET.tostring(root, encoding="unicode", short_empty_elements=True)
+        return re.sub(r"<svg\\b[^>]*>.*?</svg>", enrich, fragment, flags=re.S)
+
     # ------------------------------------------------------------------ page
     def page(self, include_ai=False):
         parts = [self.summary(), self.pipeline(), self.data_section(), self.results(), self.evidence(), self.ablations(), self.operating(), self.gate(), self.training(), self.efficiency(), self.models(), self.logs(), self.config()]
@@ -751,9 +796,12 @@ class Report:
                           '<details><summary>Show machine-readable data</summary><pre>' + ai_pretty + '</pre></details></section>')
             ai_script = f'<script type="application/json" id="afhe-report-data">{ai_json}</script>'
         if self.semantic_html:
-            parts = [re.sub(r'(<svg\b[^>]*aria-label="([^"]*)"[^>]*>)',
-                            lambda m: m.group(1) + f'<title>{esc(html.unescape(m.group(2)))}</title><desc>Chart showing {esc(html.unescape(m.group(2)))}. Read plotted labels and values together with the surrounding section context.</desc>',
-                            p) for p in parts]
+            section_names = ["summary", "pipeline", "data", "results", "evidence", "ablations", "operating-point",
+                             "gate", "training", "efficiency", "models", "logs", "configuration"]
+            for i in range(1, len(parts)):
+                name = section_names[i] if i < len(section_names) else f"report-section-{i}"
+                parts[i] = f'<section class="report-section" data-report-section="{name}" aria-label="{name.replace("-", " ").title()}">{parts[i]}</section>'
+            parts = [self._semantic_svg_markup(p) for p in parts]
         css = re.sub(r"\s+", " ", CSS).strip() if self.compact else CSS
         semantic_meta = '<meta name="report-dom-semantics" content="Tables include captions and scoped column headers; SVG charts include titles and descriptions; no additional experiment data is embedded.">' if self.semantic_html else ""
         return (f'<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>AFHE-Rec results</title><meta name="description" content="AFHE-Rec experiment report with tables and charts.">{semantic_meta}<style>{css}</style></head>'
