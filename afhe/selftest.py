@@ -78,6 +78,16 @@ def models(db, cfg, sets):
     _, i1 = S.fit(c1, data, "cpu", 1, db=db, key="resume-test")
     _, i2 = S.fit(c2, data, "cpu", 1, db=db, key="resume-test")
     assert len(i1["history"]) == 1 and len(i2["history"]) == 2 and i2["history"][0] == i1["history"][0], "epoch checkpoint did not resume"
+    # Fixed-schedule fold experts (validate=False) must resume too, and restoring
+    # RNG state must make the resumed continuation match an uninterrupted run.
+    _, fold_part = S.fit(c1, data, "cpu", 3, db=db, key="fold-resume-test",
+                         epochs=1, validate=False)
+    _, fold_resumed = S.fit(c2, data, "cpu", 3, db=db, key="fold-resume-test",
+                            epochs=2, validate=False)
+    _, fold_full = S.fit(c2, data, "cpu", 3, db=db, key="fold-uninterrupted",
+                         epochs=2, validate=False)
+    assert len(fold_part["history"]) == 1 and len(fold_resumed["history"]) == 2, "fixed-schedule fold checkpoint did not resume"
+    assert fold_resumed["history"] == fold_full["history"], "resumed fold diverged from uninterrupted training"
     db.run("DELETE FROM ckpt")
     db.commit()
     assert db.scalar("SELECT COUNT(*) FROM ckpt") == 0
