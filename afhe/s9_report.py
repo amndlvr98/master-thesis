@@ -1155,12 +1155,17 @@ class Report:
             result = render()
 
         if len(result.encode("utf-8")) > max_bytes:
-            # Drop nonessential verbose configuration/stage payloads before failing.
+            # Last-resort bounded export: preserve headings/schema and make every
+            # omitted record explicit rather than ever writing an oversized file.
+            omitted = sum(len(rows) for _, _, rows in tables)
+            tables = [(title, headers, []) for title, headers, _rows in tables]
+            data["source_data"] = {}
             data["configuration"] = {"omitted": "size limit"}
             data["stages"] = {k: {"status": v.get("status")} for k, v in data.get("stages", {}).items()}
+            data.setdefault("truncated_for_size_limit", {})["remaining_records"] = omitted
             result = render()
         if len(result.encode("utf-8")) > max_bytes:
-            raise ValueError(f"Markdown report cannot fit within {max_bytes} bytes even after row truncation.")
+            raise ValueError(f"Markdown report metadata alone exceeds the {max_bytes}-byte limit.")
         return result
 
 
