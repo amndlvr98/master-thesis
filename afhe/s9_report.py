@@ -379,7 +379,20 @@ class Report:
             out.append(self.table("Segments", ["Segment", "Items", "Share of items", "Test targets", "Share of targets", "Validation targets"], rows))
             out.append(f'<p class="sub">Held-out items: {p["test_cold_items"]} test-cold, {p["val_cold_items"]} validation-cold, {p["natural_cold_items"]} without training interactions for other reasons. '
                        f'Thresholds: {esc(str(p["thresholds"]))}.</p>')
-        out.append(f'<p>Item text from {", ".join(d["text"]["fields"])} (mean {d["text"]["chars_mean"]} characters). Coverage: ' + ", ".join(f"{k} {v}%" for k, v in d["text"]["coverage_pct"].items()) + ".</p>")
+        text_info = d.get("text")
+        if isinstance(text_info, dict):
+            fields = text_info.get("fields") or []
+            chars_mean = text_info.get("chars_mean")
+            coverage = text_info.get("coverage_pct") or {}
+            if fields or chars_mean is not None or coverage:
+                field_label = ", ".join(str(x) for x in fields) or "unspecified fields"
+                mean_label = f" (mean {chars_mean} characters)" if chars_mean is not None else ""
+                coverage_label = ", ".join(f"{k} {v}%" for k, v in coverage.items())
+                out.append(f'<p>Item text from {esc(field_label)}{mean_label}.' + (f' Coverage: {coverage_label}.' if coverage_label else "") + "</p>")
+            else:
+                out.append('<p class="sub">Item-text metadata is unavailable in this saved data-stage record.</p>')
+        else:
+            out.append('<p class="sub">Item-text metadata is unavailable in this saved data-stage record.</p>')
         if e:
             out.append(f'<p>Text encoder {esc(e["model"])}, dimension {e["dim"]}, mean {e["tokens_mean"]} tokens, {e["truncated_pct"]}% truncated.</p>')
         return "".join(out)
